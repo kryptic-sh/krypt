@@ -69,6 +69,15 @@ CLI crate stays thin.
 - Squash on merge unless commits are individually meaningful.
 - Reference issues with `Closes #NN` in the body of the merge commit.
 
+A pull request runs only the CI jobs whose inputs it changes: a change only to
+`docs/` or Markdown runs none of the check jobs (`README.md` and `LICENSE` run
+`build`, which packages them), a change to any crate runs the jobs that format,
+lint, test and build the code (plus `cargo-deny` for a crate's `Cargo.toml`),
+and a change to the workflow, the lockfile or the toolchain runs everything.
+`.github/scripts/ci-scope.py` has the rules, each run's summary says why every
+job ran or skipped, and `CI result` is the one check that sums them up. Pushes
+to `main`, release tags and manual runs always run every job.
+
 ## Release secrets
 
 The release workflow publishes to four external destinations. Secrets are
