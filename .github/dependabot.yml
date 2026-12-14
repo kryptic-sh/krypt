@@ -39,12 +39,23 @@ updates:
     labels:
       - dependencies
       - github-actions
-    # Workflows float on major tags (`@v2`), which already track every minor
-    # and patch release. Dependabot still proposes pinning them to the newest
-    # full tag at the time it runs; in September 2026 that PR would have moved
-    # taiki-e/install-action from 2.87.12 back to 2.85.5.
+    # The kryptic-sh/actions steps are pinned to an exact tag, so Dependabot
+    # bumps them. The third-party actions float on major tags (`@v2`), which
+    # already track every minor and patch release; Dependabot would still
+    # propose pinning them to the newest full tag at the time it runs, which
+    # can be older than what the floating tag resolves to (in September 2026
+    # that PR would have moved taiki-e/install-action from 2.87.12 back to
+    # 2.85.5). Only the majors of those are left to it.
     ignore:
-      - dependency-name: '*'
+      - dependency-name: 'actions/*'
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: 'Swatinem/*'
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: 'taiki-e/*'
         update-types:
           - version-update:semver-minor
           - version-update:semver-patch

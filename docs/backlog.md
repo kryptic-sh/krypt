@@ -57,15 +57,16 @@ terminal for `run` steps that have no `capture` (changes what users see for
 every command), or add a per-step opt-in such as `interactive = true` (schema
 change).
 
-### CI lints on latest stable, not the pinned toolchain
+### CI lints on the pinned toolchain only
 
-The `clippy` and `test` jobs pass `toolchain: stable` to `setup-rust-toolchain`,
-which runs `rustup override` and so replaces `rust-toolchain.toml` (rustc 1.98.1
-on 2026-09-15, against a 1.95.0 pin and `rust-version = "1.95"`). The `distro`
-job now runs the test suite on the pinned toolchain in four Linux containers,
-and `build` compiles it for every release target, but clippy and the macOS and
-Windows tests never run on it. Options: a 1.95.0 clippy leg, or dropping the
-override (loses the early warning from new stable lints).
+The `clippy` and `test` jobs now follow `rust-toolchain.toml` (through
+`rust-setup`, with no `toolchain: stable` override), so every job that builds
+Rust, the `distro` containers and `build` included, runs the pinned release
+(`deny`, `audit` and `machete` run the runner's stable cargo). A lint that only
+a newer stable has is not seen until the pin moves. Options: a separate stable
+clippy leg (the early warning back, at the cost of a red job whenever a new lint
+lands), or leaving it. Nothing was run to measure what a stable leg would flag
+today.
 
 ### Windows notifications use Windows PowerShell 5.1
 
@@ -113,12 +114,13 @@ themselves while they run, so a spinner cannot draw over them.
 
 ### Release workflow trusts moving action tags
 
-`.github/workflows/ci.yml` pins third-party actions to tags that can be moved
-under it (`Swatinem/rust-cache@v2`, `softprops/action-gh-release@v3`,
-`bnjbvr/cargo-machete@main`), and the `build` job holds `contents: write` where
-`read` would do; only `release` uploads. Pinning to commit SHAs (with dependabot
-bumping them) and narrowing `build` to `read` would close both. Raised while
-ruling out a compromised release; nothing was found wrong.
+`.github/workflows/ci.yml` pins the kryptic-sh/actions steps to an exact tag,
+but the third-party actions it still uses float on major tags
+(`actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`,
+`Swatinem/rust-cache`, `taiki-e/install-action`); `actions/download-artifact`
+runs in the job that holds `contents: write`. Pinning them to commit SHAs (with
+Dependabot bumping them) would close it. Raised while ruling out a compromised
+release; nothing was found wrong.
 
 ### `link` does not name the conflicts it skips
 
@@ -193,6 +195,29 @@ since logging a battery reading only works on Linux.
   attribute across, and renaming over a read-only destination fails on Windows,
   so a repo file marked read-only may deploy once and then fail on every later
   `link`. Inferred from the code; not reproduced.
+
+- **The release through the shared actions is unverified.** `ci.yml` now
+  releases through kryptic-sh/actions (`github-release`, `crates-publish`,
+  `aur-bin`, `brew-tap`, `scoop-bucket`), and the checks run on `rust-setup`,
+  `cargo-deny`, `cargo-audit` and `machete`. None of it has run on a tag: the
+  next tag is the first real publish, and the run's `tag-release status` job is
+  its verdict. Before it, only the `main` rehearsal (`rehearse-release`)
+  exercises these actions. Its package-channel dry runs happen only while the
+  current version's release exists, so the bump commit's own run skips them.
+
+  `CARGO_REGISTRY_TOKEN`, `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY` are
+  organisation secrets today. The jobs that read them run in the `release`
+  environment, which only `v*` tags may deploy to; the owner moves each secret
+  into that environment's secrets.
+
+  `tag-release-status` only runs for `event_name == 'push'`, so a
+  `workflow_dispatch` on a `v*` tag publishes with no verdict (the same in lyr
+  and tmxr).
+
+  `.github/scripts/ci-scope.py` still has `pkg/homebrew/krypt.rb.in`, now a file
+  that does not exist, as a self-test path (harmless: it only has to be a `pkg/`
+  path), and its comment that `pkg/*` is "read only by the publish jobs, which
+  run on tags" is slightly stale: `rehearse-release` reads `pkg/aur` on `main`.
 
 ## Not bugs
 

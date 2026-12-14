@@ -1,5 +1,12 @@
 name: CI
 
+# fmt, clippy, tests, the distro containers and dependency hygiene. Pushes to
+# main also build the release binaries and rehearse the release; a `v*` tag
+# publishes it: the GitHub Release with its notes and every archive, then
+# crates.io, and the AUR, Homebrew and Scoop. The checks and the release steps
+# that have one are the shared actions of kryptic-sh/actions, pinned to an
+# exact tag; see docs/plan/01-shared-actions.md.
+
 on:
   push:
     branches: [main]
@@ -7,23 +14,35 @@ on:
   pull_request:
   workflow_dispatch: {}
 
+# Only a pull request's superseded run is cancelled. Every push (each merge
+# to main among them) is its own group, so it runs to the end: a shared group
+# cancels a queued run even without cancel-in-progress.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group:
+    ci-${{ github.workflow }}-${{ github.event.pull_request.number ||
+    format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
+  RUST_BACKTRACE: '1'
   # Opt JS-based actions into Node 24 ahead of the GH default flip (June 2026)
   # to surface upstream incompatibility early.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  # The package channels' description, for the AUR, Homebrew and Scoop jobs
+  # and their rehearsals. A plain scalar: a folded block would end in a
+  # newline. Homebrew's style check wants a capital first letter and no
+  # trailing period.
+  PACKAGE_DESCRIPTION:
+    Cross-platform, config-driven dotfiles manager written in Rust
+  PACKAGE_LICENSE: MIT
 
 jobs:
   # Which check jobs this run needs. A pull request runs the jobs whose
   # inputs its changed files touch (.github/scripts/ci-scope.py has the
   # rules, and the run summary lists every job with why it ran or skipped);
-  # every other event runs them all, so a tag is checked in full before the
-  # release jobs read the results.
+  # every other event runs them all, so a tag is checked in full before
+  # tag-release-status reads the results.
   changes:
     name: choose jobs
     runs-on: ubuntu-latest
@@ -57,12 +76,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
         with:
-          toolchain: stable
           components: rustfmt
-          cache: false
-      - run: rustup update --no-self-update stable
+          cache: 'false'
       - run: cargo fmt --all -- --check
 
   clippy:
@@ -78,13 +95,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
         with:
-          toolchain: stable
           components: clippy
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --all-features --workspace -- -D warnings
 
   test:
@@ -100,12 +113,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -170,16 +178,21 @@ jobs:
       - name: krypt deps against the distro's package manager
         run: sh .github/distro/check-deps.sh target/debug/krypt ${{ matrix.manager }}
 
+  # The three dependency checks install no toolchain: the runner's stable
+  # cargo runs each tool, and RUSTUP_TOOLCHAIN keeps rustup from looking for
+  # the channel rust-toolchain.toml pins, which these jobs do not install.
   deny:
     name: cargo-deny
     needs: [changes]
     if: fromJSON(needs.changes.outputs.run)['deny']
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: kryptic-sh/actions/cargo-deny@v0.6.1
 
   # Fails only on vulnerabilities; unmaintained, unsound and yanked crates
   # are reported as warnings.
@@ -188,46 +201,72 @@ jobs:
     needs: [changes]
     if: fromJSON(needs.changes.outputs.run)['audit']
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-      # Reading Cargo.lock needs no compiler, so skip installing the pinned
-      # rust-toolchain.toml and use the runner's stable cargo.
-      - run: cargo audit
-        env:
-          RUSTUP_TOOLCHAIN: stable
+      - uses: kryptic-sh/actions/cargo-audit@v0.6.1
 
   machete:
     name: cargo-machete
     needs: [changes]
     if: fromJSON(needs.changes.outputs.run)['machete']
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      # The action downloads a prebuilt binary, but falls back to
-      # `cargo install` when its unauthenticated GitHub API lookup fails.
-      # That build must not use the pinned rust-toolchain.toml: current
-      # cargo-machete needs a newer compiler than the pin.
-      - uses: bnjbvr/cargo-machete@main
+      - uses: kryptic-sh/actions/machete@v0.6.1
+
+  # A bad tag must fail before anything is public, and the github-release
+  # job makes the release public. On a v* ref this checks the tag against
+  # the workspace version and that the changelog has the tag's section;
+  # elsewhere it succeeds without doing anything, so `build` still runs on
+  # main.
+  preflight:
+    name: Check the tag
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          RUSTUP_TOOLCHAIN: stable
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          # The workspace version: the root manifest has no [package], so its
+          # first `version` line is [workspace.package]'s.
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match workspace.package version v$version"
+            exit 1
+          fi
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: kryptic-sh/actions/github-release@v0.6.1
+        with:
+          dry-run: 'true'
 
   # Runs on pushes, and on pull requests whose changes ci-scope.py says it
   # reads, not only on tags: this is the only job that builds the release
   # cross/musl/Intel-mac targets. Leaving it to the tag means a break there
-  # first surfaces as skipped publish jobs. `release` and the publishers stay
-  # tag-gated.
+  # first surfaces as skipped publish jobs. `github-release` and the
+  # publishers stay tag-gated.
   #
-  # Outside pull requests every check must succeed, as `release` relies on.
-  # On a pull request `changes` may skip some of them, so a skipped check is
-  # allowed there, but a failed or cancelled one still stops it.
+  # Outside pull requests every check must succeed, as the release jobs rely
+  # on. On a pull request `changes` may skip some of them, so a skipped check
+  # is allowed there, but a failed or cancelled one still stops it.
   build:
     name: ${{ matrix.target }}
-    needs: [changes, fmt, clippy, test, distro, deny, audit, machete]
+    needs: [changes, preflight, fmt, clippy, test, distro, deny, audit, machete]
     if: >-
       (github.event_name != 'pull_request' && success())
       || (github.event_name == 'pull_request'
@@ -235,7 +274,7 @@ jobs:
       && !contains(needs.*.result, 'cancelled')
       && fromJSON(needs.changes.outputs.run)['build'])
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -276,11 +315,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install toolchain (from rust-toolchain.toml)
-        run: rustup show
-
-      - name: Add rustup target
-        run: rustup target add ${{ matrix.target }}
+      # The toolchain rust-toolchain.toml pins, with the target added. Empty
+      # `build-warnings`: this job set no cargo warnings policy before.
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
+        with:
+          targets: ${{ matrix.target }}
+          build-warnings: ''
+          cache-key: release-${{ matrix.target }}
 
       - name: Install apt packages
         if: matrix.apt_packages
@@ -295,10 +336,6 @@ jobs:
           [target.${{ matrix.target }}]
           linker = "${{ matrix.linker }}"
           EOF
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
 
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }} --package krypt-cli
@@ -351,52 +388,74 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # One check that sums the run up: it fails when a chosen job did not
-  # succeed, an unchosen one ran, or its needs and ci-scope.py's JOBS
-  # disagree, and writes the table to the run summary.
+  # The one check to require on pull requests. The first step holds each job
+  # to what the scope script chose: a chosen job must have succeeded and an
+  # unchosen one must have been skipped. It also fails when a check job here
+  # is missing from the script's JOBS, or the script lists one that is not
+  # here: such a job would read null in its `if` and be skipped on every
+  # event. ci-verdict then writes the run's table and fails on anything that
+  # failed or was cancelled; `changes` itself must succeed, or nothing was
+  # chosen.
   ci-result:
     name: CI result
     needs: [changes, fmt, clippy, test, distro, deny, audit, machete, build]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - env:
+      - name: Check each job's result against the scope script's choice
+        if: needs.changes.result == 'success'
+        env:
           NEEDS: ${{ toJSON(needs) }}
           RUN: ${{ needs.changes.outputs.run }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
-          if needs.pop("changes")["result"] != "success":
-              sys.exit("choose jobs did not succeed, so no job was chosen")
+          needs.pop("changes")
           run = json.loads(os.environ["RUN"])
           bad = sorted(set(needs) ^ set(run))
           if bad:
               sys.exit(f"ci-result's needs and ci-scope.py's JOBS differ: {bad}")
-          rows, failed = [], False
+          wrong = []
           for job, need in needs.items():
               want = "success" if run[job] else "skipped"
-              ok = need["result"] == want
-              failed |= not ok
-              rows.append(f"| `{job}` | {want} | {need['result']} | {'ok' if ok else 'FAILED'} |")
-          table = "\n".join(["### CI result", "", "| job | wanted | got | |", "| --- | --- | --- | --- |", *rows])
-          print(table)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(table + "\n")
-          sys.exit(1 if failed else 0)
+              if need["result"] != want:
+                  wrong.append(f"{job}: wanted {want}, got {need['result']}")
+          if wrong:
+              sys.exit("ci-result: " + "; ".join(wrong))
+          print(f"ci-result: all {len(run)} jobs ended as the scope script chose")
           PY
+      - if: always()
+        uses: kryptic-sh/actions/ci-verdict@v0.6.1
+        with:
+          needs: ${{ toJSON(needs) }}
+          allow-skipped: '*'
+          require-success: changes
 
-  release:
+  # Creates the GitHub release in one step, once every build leg has passed:
+  # the notes are the changelog's section for the tag, and every archive and
+  # checksum from the build legs is attached at once, with the aggregate
+  # SHA256SUMS, so the release goes public whole or not at all. The
+  # action fails on an asset already on the release, so a full re-run after
+  # this job succeeded stops here, before anything else publishes, instead of
+  # replacing published binaries and checksums with rebuilt ones. To recover
+  # a release, use "Re-run failed jobs": this job, already green, is not run
+  # again. The crates and the package channels come after it, as they need the
+  # release to exist. These jobs run on a v* ref only; a workflow_dispatch from
+  # a branch publishes nothing.
+  github-release:
     name: Create GitHub Release
     needs: [build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Download all artifacts
         uses: actions/download-artifact@v8
@@ -412,341 +471,268 @@ jobs:
           sha256sum krypt-* | grep -v '\.sha256$' > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+      - uses: kryptic-sh/actions/github-release@v0.6.1
         with:
           files: |
             dist/krypt-*
             dist/SHA256SUMS
-          generate_release_notes: true
-          draft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
 
+  # The `krypt` crate name is held on crates.io by an unrelated project (see
+  # #37 for the transfer outreach), so the binary is published as
+  # `krypt-cli`; the installed binary on $PATH is still `krypt`, through
+  # [[bin]] name = "krypt" in crates/krypt-cli/Cargo.toml. The publish order
+  # is the workspace's own, from `cargo metadata`, so a new library crate
+  # needs no list to be added to.
   publish-crates:
     name: Publish to crates.io
-    needs: [build, release]
+    needs:
+      [
+        fmt,
+        clippy,
+        test,
+        distro,
+        deny,
+        audit,
+        machete,
+        build,
+        github-release,
+      ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install toolchain (from rust-toolchain.toml)
-        run: rustup show
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Publish workspace crates in dependency order
+        with:
+          persist-credentials: false
+      # The toolchain rust-toolchain.toml pins; crates-publish's README says
+      # which cargo it needs. No cache: the verify builds are one-offs. Empty
+      # `build-warnings`: the job this replaces set no cargo warnings policy,
+      # so a cargo-level warning does not fail the publish.
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
+        with:
+          build-warnings: ''
+          cache: 'false'
+      # The CARGO_REGISTRY_TOKEN secret is an organisation secret today; it
+      # moves to the `release` environment, which this job runs in.
+      - uses: kryptic-sh/actions/crates-publish@v0.6.1
+        with:
+          token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      # The action returns once the sparse index lists the version; this
+      # reads the registry API itself, so a skipped or partial publish fails
+      # the run. `krypt-cli` is the crate the binary comes from, and the last
+      # one published.
+      - name: Confirm the version is on crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          set -euo pipefail
-          # Workspace version is the same across all crates.
-          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          echo "publishing version $VERSION"
-
-          publish_or_skip() {
-            local crate="$1"
-            local url="https://crates.io/api/v1/crates/${crate}/${VERSION}"
-            if curl -fsS -A "krypt-release-ci" -o /dev/null "$url"; then
-              echo "::notice::${crate}@${VERSION} already on crates.io, skipping"
-              return 0
+          version="${TAG#v}"
+          url="https://crates.io/api/v1/crates/krypt-cli/$version"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS -A 'kryptic-sh-krypt-ci (https://github.com/kryptic-sh/krypt)' "$url" | jq -e --arg v "$version" '.version.num == $v and (.version.yanked | not)'; then
+              echo "krypt-cli $version is on crates.io"
+              exit 0
             fi
-            echo "::group::cargo publish -p $crate"
-            # hjkl-style 429 retries: parse crates.io's "try again after"
-            # timestamp (11-min fallback), 3 attempts; other failures fail fast.
-            local attempt=0
-            while true; do
-              if cargo publish -p "$crate" --locked --no-verify 2>&1 | tee /tmp/publish_"$crate".log; then
-                break
-              fi
-              if grep -qiE "429|Too Many Requests" /tmp/publish_"$crate".log && [ $attempt -lt 3 ]; then
-                local wait_until wait_secs
-                wait_until=$(grep -oE 'try again after [^.]+' /tmp/publish_"$crate".log | sed 's/try again after //' || true)
-                if [ -n "$wait_until" ]; then
-                  wait_secs=$(( $(date -d "$wait_until" +%s) - $(date +%s) + 30 ))
-                  [ "$wait_secs" -lt 30 ] && wait_secs=30
-                  echo "::warning::rate limited publishing ${crate}, sleeping ${wait_secs}s until $wait_until"
-                else
-                  wait_secs=660
-                  echo "::warning::rate limited publishing ${crate}, sleeping ${wait_secs}s (11 min fallback)"
-                fi
-                sleep "$wait_secs"
-                attempt=$(( attempt + 1 ))
-              else
-                echo "::error::publish failed for ${crate}"
-                echo "::endgroup::"
-                return 1
-              fi
-            done
-            echo "::endgroup::"
-            # crates.io takes a few seconds to index — give downstream
-            # publishes a chance to resolve the dep.
-            sleep 25
-          }
+            echo "attempt $attempt: krypt-cli $version not visible yet"
+            sleep 15
+          done
+          echo "::error::krypt-cli $version did not appear on crates.io"
+          exit 1
 
-          # Dependency order: libs first, bin last.
-          # The `krypt` crate name is held on crates.io by an unrelated
-          # 6-year-stale project (Stupremee/krypt) — see #37 for transfer
-          # outreach. Until/unless that lands, we publish the bin as
-          # `krypt-cli`. The installed binary on $PATH is still `krypt`
-          # (via [[bin]] name = "krypt" in crates/krypt-cli/Cargo.toml),
-          # so `cargo install krypt-cli && krypt --version` just works.
-          publish_or_skip krypt-platform
-          publish_or_skip krypt-pkg
-          publish_or_skip krypt-core
-          publish_or_skip krypt-cli
-
+  # The AUR, Homebrew and Scoop jobs, by the shared aur-bin, brew-tap and
+  # scoop-bucket actions. They read the release's .sha256 files and push over
+  # SSH, so they need the release, and nothing else: a failed crates.io
+  # publish does not hold them back. A prerelease tag skips all three:
+  # makepkg rejects a hyphenated pkgver, and the stable tap and bucket should
+  # not get one. Each secret is an organisation secret today; it moves to the
+  # `release` environment these jobs run in.
   aur-bin:
     name: Publish krypt-bin to AUR
-    needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, github-release]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    environment: release
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - name: Install build deps
-        run: |
-          set -euo pipefail
-          pacman -Sy --noconfirm --needed base-devel git openssh curl
-
+      # For the LICENSE and .gitignore the AUR repository keeps.
       - uses: actions/checkout@v7
-
-      - name: Resolve version
-        id: tag
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "release tag: $TAG (pkgver=$VERSION)"
-
-      - name: Fetch tarball sha256 sidecars
-        id: sha
-        run: |
-          set -euo pipefail
-          V="${{ steps.tag.outputs.version }}"
-          BASE="https://github.com/kryptic-sh/krypt/releases/download/v${V}"
-          for arch in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            curl -fsSL "$BASE/krypt-v${V}-${arch}.tar.gz.sha256" -o "sha.${arch}"
-          done
-          echo "x86_64=$(awk '{print $1}' sha.x86_64-unknown-linux-gnu)" >> "$GITHUB_OUTPUT"
-          echo "aarch64=$(awk '{print $1}' sha.aarch64-unknown-linux-gnu)" >> "$GITHUB_OUTPUT"
-
-      - name: Render PKGBUILD
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          sed \
-            -e "s/{VERSION}/${{ steps.tag.outputs.version }}/g" \
-            -e "s/{SHA256_X86_64}/${{ steps.sha.outputs.x86_64 }}/g" \
-            -e "s/{SHA256_AARCH64}/${{ steps.sha.outputs.aarch64 }}/g" \
-            pkg/aur/PKGBUILD-bin.in > out/PKGBUILD
-          echo "--- rendered PKGBUILD ---"
-          cat out/PKGBUILD
-
-      - name: Generate .SRCINFO
-        run: |
-          set -euo pipefail
-          useradd -m builder
-          chown -R builder:builder out
-          su -s /bin/bash builder -c 'cd out && makepkg --printsrcinfo > .SRCINFO'
-          echo "--- .SRCINFO ---"
-          cat out/.SRCINFO
-
-      - name: Configure SSH for AUR
-        env:
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          install -dm700 ~/.ssh
-          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
-          chmod 600 ~/.ssh/aur
-          # Pinned host keys. Source: ssh-keyscan aur.archlinux.org.
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          aur.archlinux.org ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLMiLrP8pVi5BFX2i3vepSUnpedeiewE5XptnUnau+ZoeUOPkpoCgZZuYfpaIQfhhJJI5qgnjJmr4hyJbe/zxow=
-          aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
-          aur.archlinux.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDKF9vAFWdgm9Bi8uc+tYRBmXASBb5cB5iZsB7LOWWFeBrLp3r14w0/9S2vozjgqY5sJLDPONWoTTaVTbhe3vwO8CBKZTEt1AcWxuXNlRnk9FliR1/eNB9uz/7y1R0+c1Md+P98AJJSJWKN12nqIDIhjl2S1vOUvm7FNY43fU2knIhEbHybhwWeg+0wxpKwcAd/JeL5i92Uv03MYftOToUijd1pqyVFdJvQFhqD4v3M157jxS5FTOBrccAEjT+zYmFyD8WvKUa9vUclRddNllmBJdy4NyLB8SvVZULUPrP3QOlmzemeKracTlVOUG1wsDbxknF1BwSCU7CmU6UFP90kpWIyz66bP0bl67QAvlIc52Yix7pKJPbw85+zykvnfl2mdROsaT8p8R9nwCdFsBc9IiD0NhPEHcyHRwB8fokXTajk2QnGhL+zP5KnkmXnyQYOCUYo3EKMXIlVOVbPDgRYYT/XqvBuzq5S9rrU70KoI/S5lDnFfx/+lPLdtcnnEPk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Push to AUR
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          set -euo pipefail
-          git config --global user.name  "krypt-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone ssh://aur@aur.archlinux.org/krypt-bin.git aur-repo
-          cp out/PKGBUILD out/.SRCINFO aur-repo/
-          cp pkg/aur/LICENSE pkg/aur/.gitignore aur-repo/
-          cd aur-repo
-          git add PKGBUILD .SRCINFO LICENSE .gitignore
-          if git diff --cached --quiet; then
-            echo "no changes vs current AUR head; nothing to push"
-            exit 0
-          fi
-          git commit -m "krypt-bin ${{ steps.tag.outputs.version }}"
-          git push origin HEAD:master
+        with:
+          persist-credentials: false
+      # AUR_SSH_KEY.
+      - uses: kryptic-sh/actions/aur-bin@v0.6.1
+        with:
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
+          maintainer: mxaddict <mxaddict at kryptic dot sh>
+          description: ${{ env.PACKAGE_DESCRIPTION }} (binary release)
+          license: ${{ env.PACKAGE_LICENSE }}
+          depends: glibc
+          files: pkg/aur/LICENSE pkg/aur/.gitignore
 
   brew-tap:
     name: Publish krypt formula to homebrew-tap
-    needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, github-release]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Resolve version
-        id: tag
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "release tag: $TAG (formula version=$VERSION)"
-
-      - name: Fetch macOS sha256 sidecars
-        id: sha
-        run: |
-          set -euo pipefail
-          V="${{ steps.tag.outputs.version }}"
-          BASE="https://github.com/kryptic-sh/krypt/releases/download/v${V}"
-          for arch in aarch64-apple-darwin x86_64-apple-darwin; do
-            curl -fsSL "$BASE/krypt-v${V}-${arch}.tar.gz.sha256" -o "sha.${arch}"
-          done
-          echo "aarch64=$(awk '{print $1}' sha.aarch64-apple-darwin)" >> "$GITHUB_OUTPUT"
-          echo "x86_64=$(awk '{print $1}' sha.x86_64-apple-darwin)" >> "$GITHUB_OUTPUT"
-
-      - name: Render formula
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          sed \
-            -e "s|{VERSION}|${{ steps.tag.outputs.version }}|g" \
-            -e "s|{SHA256_AARCH64_DARWIN}|${{ steps.sha.outputs.aarch64 }}|g" \
-            -e "s|{SHA256_X86_64_DARWIN}|${{ steps.sha.outputs.x86_64 }}|g" \
-            pkg/homebrew/krypt.rb.in > out/krypt.rb
-          echo "--- rendered formula ---"
-          cat out/krypt.rb
-
-      - name: Configure SSH for homebrew-tap
-        env:
-          BREW_SSH_KEY: ${{ secrets.BREW_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          install -dm700 ~/.ssh
-          printf '%s\n' "$BREW_SSH_KEY" > ~/.ssh/brew
-          chmod 600 ~/.ssh/brew
-          # Pinned host keys. Source: https://api.github.com/meta (.ssh_keys).
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Push formula to homebrew-tap
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/brew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          set -euo pipefail
-          git config --global user.name  "krypt-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone git@github.com:kryptic-sh/homebrew-tap.git tap
-          mkdir -p tap/Formula
-          cp out/krypt.rb tap/Formula/krypt.rb
-          cd tap
-          git add Formula/krypt.rb
-          if git diff --cached --quiet; then
-            echo "no changes vs current tap head; nothing to push"
-            exit 0
-          fi
-          git commit -m "krypt ${{ steps.tag.outputs.version }}"
-          git push origin HEAD:main
+      # BREW_SSH_KEY.
+      - uses: kryptic-sh/actions/brew-tap@v0.6.1
+        with:
+          ssh-key: ${{ secrets.BREW_SSH_KEY }}
+          description: ${{ env.PACKAGE_DESCRIPTION }}
+          license: ${{ env.PACKAGE_LICENSE }}
 
   scoop-bucket:
     name: Publish krypt manifest to scoop-bucket
-    needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, github-release]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # SCOOP_SSH_KEY.
+      - uses: kryptic-sh/actions/scoop-bucket@v0.6.1
+        with:
+          ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
+          description: ${{ env.PACKAGE_DESCRIPTION }}
+          license: ${{ env.PACKAGE_LICENSE }}
+
+  # Rehearses the release on every push to main. The changelog must hold the
+  # section for the current version. crates-publish packages every crate,
+  # runs `cargo publish --dry-run` on those not yet on crates.io, and
+  # compares each published version with its upload by content. A published
+  # crate changed without a version bump warns, and fails instead when a
+  # crate already on crates.io has no entry at this tree's version (a release
+  # candidate); a crate never published does not count. While a published
+  # crate has changed, the unpublished ones are not rehearsed. The aur-bin,
+  # brew-tap and scoop-bucket dry runs render and check each channel's file
+  # against the current version's release, once it exists. No token and no
+  # `release` environment; a dry run reads no secret.
+  rehearse-release:
+    name: Rehearse the release
+    if: github.ref == 'refs/heads/main'
+    needs: [fmt, clippy, test, deny]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-
-      - name: Resolve version
-        id: tag
+        with:
+          persist-credentials: false
+      # Same setting as publish-crates, so the rehearsal builds the same way.
+      - uses: kryptic-sh/actions/rust-setup@v0.6.1
+        with:
+          build-warnings: ''
+          cache: 'false'
+      - id: version
+        shell: bash
         run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "release tag: $TAG (manifest version=$VERSION)"
-
-      - name: Fetch Windows sha256 sidecar
-        id: sha
-        run: |
-          set -euo pipefail
-          V="${{ steps.tag.outputs.version }}"
-          BASE="https://github.com/kryptic-sh/krypt/releases/download/v${V}"
-          curl -fsSL "$BASE/krypt-v${V}-x86_64-pc-windows-msvc.zip.sha256" -o sha.win
-          echo "x86_64=$(awk '{print $1}' sha.win)" >> "$GITHUB_OUTPUT"
-
-      - name: Render manifest
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          sed \
-            -e "s|{VERSION}|${{ steps.tag.outputs.version }}|g" \
-            -e "s|{SHA256_X86_64_WINDOWS}|${{ steps.sha.outputs.x86_64 }}|g" \
-            pkg/scoop/krypt.json.in > out/krypt.json
-          echo "--- rendered manifest ---"
-          cat out/krypt.json
-
-      - name: Configure SSH for scoop-bucket
+          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="krypt-cli") | .version')
+          echo "tag=v$crate" >> "$GITHUB_OUTPUT"
+          echo "version=$crate" >> "$GITHUB_OUTPUT"
+      - uses: kryptic-sh/actions/github-release@v0.6.1
+        with:
+          tag: ${{ steps.version.outputs.tag }}
+          dry-run: 'true'
+      - uses: kryptic-sh/actions/crates-publish@v0.6.1
+        with:
+          dry-run: 'true'
+      # The package channels' dry runs read the .sha256 files of the release
+      # of the current version, so they run once that release exists: the
+      # bump commit's own run, before its tag, skips them. A prerelease has no
+      # channel jobs, so it skips them too.
+      - id: released
         env:
-          SCOOP_SSH_KEY: ${{ secrets.SCOOP_SSH_KEY }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
         run: |
-          set -euo pipefail
-          install -dm700 ~/.ssh
-          printf '%s\n' "$SCOOP_SSH_KEY" > ~/.ssh/scoop
-          chmod 600 ~/.ssh/scoop
-          # Pinned host keys. Source: https://api.github.com/meta (.ssh_keys).
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Push manifest to scoop-bucket
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/scoop -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          set -euo pipefail
-          git config --global user.name  "krypt-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone git@github.com:kryptic-sh/scoop-bucket.git bucket
-          mkdir -p bucket/bucket
-          cp out/krypt.json bucket/bucket/krypt.json
-          cd bucket
-          git add bucket/krypt.json
-          if git diff --cached --quiet; then
-            echo "no changes vs current bucket head; nothing to push"
+          if [[ "$TAG" == *-* ]]; then
+            echo "::notice::Skipping the package channels' dry runs: $TAG is a prerelease"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git commit -m "krypt ${{ steps.tag.outputs.version }}"
-          git push origin HEAD:main
+          url="https://github.com/$REPOSITORY/releases/download/$TAG/krypt-$TAG-x86_64-unknown-linux-gnu.tar.gz.sha256"
+          code=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 3 "$url")
+          case "$code" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "::notice::Skipping the package channels' dry runs: $TAG has no release yet"
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::$url answered $code, not 200 or 404"
+              exit 1
+              ;;
+          esac
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/aur-bin@v0.6.1
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          maintainer: mxaddict <mxaddict at kryptic dot sh>
+          description: ${{ env.PACKAGE_DESCRIPTION }} (binary release)
+          license: ${{ env.PACKAGE_LICENSE }}
+          depends: glibc
+          files: pkg/aur/LICENSE pkg/aur/.gitignore
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/brew-tap@v0.6.1
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          description: ${{ env.PACKAGE_DESCRIPTION }}
+          license: ${{ env.PACKAGE_LICENSE }}
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/scoop-bucket@v0.6.1
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          description: ${{ env.PACKAGE_DESCRIPTION }}
+          license: ${{ env.PACKAGE_LICENSE }}
+
+  # The release's own verdict: every check and release job must succeed on a
+  # tag. The jobs allowed to skip are the package-channel jobs, which a
+  # prerelease tag skips.
+  tag-release-status:
+    name: tag-release status
+    needs:
+      [
+        preflight,
+        fmt,
+        clippy,
+        test,
+        distro,
+        deny,
+        audit,
+        machete,
+        build,
+        github-release,
+        publish-crates,
+        aur-bin,
+        brew-tap,
+        scoop-bucket,
+      ]
+    if:
+      always() && github.event_name == 'push' && startsWith(github.ref,
+      'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: kryptic-sh/actions/ci-verdict@v0.6.1
+        with:
+          needs: ${{ toJSON(needs) }}
+          allow-skipped: aur-bin brew-tap scoop-bucket

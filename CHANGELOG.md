@@ -8,6 +8,27 @@ patch bumps.
 
 ## [Unreleased]
 
+### Changed
+
+- **A release's notes are the changelog's section for the tag**, not GitHub's
+  generated list of commits. The files attached to it are the same as before:
+  every archive with its `.sha256`, and `SHA256SUMS`. A tag whose version has no
+  changelog section, or does not match the workspace version, now fails before
+  anything is published.
+- **A prerelease tag (one with a hyphen, such as `v0.8.0-rc1`) no longer
+  publishes to the AUR, the Homebrew tap or the Scoop bucket.** makepkg rejects
+  a hyphenated version, and the stable tap and bucket should not hold a
+  prerelease. The GitHub Release (marked a prerelease) and crates.io are
+  unchanged.
+- **The package descriptions changed.** The AUR package, the Homebrew formula
+  and the Scoop manifest now describe krypt as a cross-platform, config-driven
+  dotfiles manager written in Rust; the old text ended in a period, which
+  `brew style` rejects. The formula and manifest install and test the same files
+  as before.
+- **crates.io publishing builds each crate from its package before uploading
+  it**, and compares a version that is already published with this tree instead
+  of skipping it on its name alone. The crates and their order are unchanged.
+
 ## [0.7.0] - 2026-11-27
 
 ### Breaking
