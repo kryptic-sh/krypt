@@ -29,6 +29,15 @@ patch bumps.
   it**, and compares a version that is already published with this tree instead
   of skipping it on its name alone. The crates and their order are unchanged.
 
+### Fixed
+
+- `krypt` now builds against `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649
+  (`RawValue` validation skipped for map input), RUSTSEC-2026-0650 (stack
+  overflow parsing untrusted input) and RUSTSEC-2026-0659 (non-UTF-8 error
+  message for a `bool` map key). The lockfile also moves off the yanked `serde`
+  1.0.229 family (`serde`, `serde_core`, `serde_derive`), `sha2` 0.11.2 and
+  `pin-project-lite` 0.2.18.
+
 ## [0.7.0] - 2026-11-27
 
 ### Breaking
