@@ -148,6 +148,12 @@ single `gix::Error`, so `UpdateError` and `InitError` need reworking and their
 variants mostly collapse. Checked 2026-11-27 by building against 0.91: the
 compile errors were all in `update.rs`, `init.rs` and `copy.rs`.
 
+It would also clear the heapless 0.8.0 unsound advisories (RUSTSEC-2026-0574 to
+-0582), which reach `krypt-core` through `gix` → `gix-hash` → `faster-hex` 0.10
+and are patched only in heapless 0.9.4; they are allowed warnings, so
+cargo-audit and cargo-deny pass. Whether a newer `gix` moves to `faster-hex` 2.x
+was not checked.
+
 ### Battery reading on macOS and Windows
 
 `battery::default_reader` returns `UnsupportedReader` off Linux, so
