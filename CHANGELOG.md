@@ -20,11 +20,22 @@ patch bumps.
   a hyphenated version, and the stable tap and bucket should not hold a
   prerelease. The GitHub Release (marked a prerelease) and crates.io are
   unchanged.
-- **The package descriptions changed.** The AUR package, the Homebrew formula
-  and the Scoop manifest now describe krypt as a cross-platform, config-driven
-  dotfiles manager written in Rust; the old text ended in a period, which
-  `brew style` rejects. The formula and manifest install and test the same files
-  as before.
+- **The package descriptions changed.** The AUR package, the Homebrew formula,
+  the Scoop manifest and `krypt-cli` on crates.io now all read "Cross-platform,
+  config-driven dotfiles manager" from `Cargo.toml` (the AUR adds " (binary
+  release)"), and `krypt --help` opens with the same text. The old text ended in
+  a period, which `brew style` rejects. The formula and manifest install and
+  test the same files as before.
+- **The AUR, Homebrew and Scoop packages name
+  <https://www.kryptic.sh/projects/krypt/> as krypt's homepage**, in place of
+  the GitHub repository, and every crate on crates.io now lists it as its
+  homepage.
+- **The AUR package's maintainer is now `mxaddict <mxaddict@kryptic.sh>`**, in
+  place of `mxaddict <mxaddict at kryptic dot sh>`, and the AUR repository's
+  `LICENSE` is now the 0BSD license that Arch puts AUR package sources under, in
+  place of a copy of krypt's MIT license; krypt itself is still MIT.
+- **Every crate on crates.io now ships the MIT `LICENSE` text**; the packages
+  had none.
 - **crates.io publishing builds each crate from its package before uploading
   it**, and compares a version that is already published with this tree instead
   of skipping it on its name alone. The crates and their order are unchanged.

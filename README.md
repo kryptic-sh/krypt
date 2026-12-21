@@ -1,6 +1,6 @@
 # krypt
 
-Cross-platform dotfiles manager. Rust binary. Config-driven.
+Cross-platform, config-driven dotfiles manager. Rust binary.
 
 [![CI](https://github.com/kryptic-sh/krypt/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/krypt/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/kryptic-sh/krypt)](https://github.com/kryptic-sh/krypt/releases)

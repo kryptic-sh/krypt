@@ -1,12 +1,13 @@
 [package]
 name          = "krypt-cli"
-description   = "Cross-platform dotfiles manager. Rust binary. Config-driven. (Installs the `krypt` binary.)"
+description   = "Cross-platform, config-driven dotfiles manager"
 version.workspace      = true
 authors.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
+homepage.workspace     = true
 readme.workspace       = true
 keywords    = ["dotfiles", "config", "stow", "cli"]
 categories  = ["command-line-utilities", "config"]
@@ -14,6 +15,11 @@ categories  = ["command-line-utilities", "config"]
 [[bin]]
 name = "krypt"
 path = "src/main.rs"
+
+# Package channel values Cargo has no field for, read by the kryptic-sh/actions
+# packaging actions (aur-bin, brew-tap, scoop-bucket).
+[package.metadata.kryptic.aur]
+depends = ["glibc"]
 
 [dependencies]
 clap               = { workspace = true }

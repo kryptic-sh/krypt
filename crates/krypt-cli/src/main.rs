@@ -1,4 +1,4 @@
-//! `krypt` — cross-platform dotfiles manager.
+//! `krypt` — cross-platform, config-driven dotfiles manager.
 //!
 //! This is the CLI entrypoint. Real logic lives in `krypt-core`. This crate
 //! is intentionally thin: clap wiring + delegation.
@@ -44,11 +44,13 @@ impl From<PlatformArg> for Platform {
     }
 }
 
+/// The `krypt` command line. Its `--help` summary is the package `description`
+/// in `Cargo.toml` (`about` with no value), not this comment.
 #[derive(Parser, Debug)]
 #[command(
     name    = "krypt",
     version,
-    about   = "Cross-platform dotfiles manager.",
+    about,
     long_about = None,
     propagate_version = true,
 )]

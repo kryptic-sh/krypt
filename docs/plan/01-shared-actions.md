@@ -15,8 +15,10 @@ checksums, crates and package channels are published.
 - Release: a `preflight` job (tag against the workspace version, and a
   `github-release` dry run), `github-release` for the release itself, then
   `crates-publish` with a crates.io confirmation, and `aur-bin`, `brew-tap` and
-  `scoop-bucket` in generated mode (the old templates under `pkg/` are gone;
-  `pkg/aur/LICENSE` and `.gitignore` still go to the AUR repository).
+  `scoop-bucket` in generated mode (the old templates under `pkg/` are gone).
+  From actions v0.8.0 they read krypt-cli's `Cargo.toml` for the package's
+  metadata; `aur-bin` writes the AUR repository's `LICENSE`, and
+  `pkg/aur/.gitignore` still goes there.
 - A `rehearse-release` job on `main` runs every publish action in dry-run, and
   `tag-release-status` gives the tag's verdict.
 
