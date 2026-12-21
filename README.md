@@ -52,9 +52,9 @@ scoop install krypt
 ```
 
 Every tagged release also attaches prebuilt archives (plus `.sha256` sidecars)
-for six targets: `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`,
-`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`,
-`x86_64-pc-windows-msvc`.
+for these targets: `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` (Apple Silicon; Intel Macs
+are not built), `x86_64-pc-windows-msvc`.
 
 Every channel installs a binary named `krypt` on your `$PATH`.
 

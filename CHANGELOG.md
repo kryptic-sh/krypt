@@ -29,6 +29,13 @@ patch bumps.
   it**, and compares a version that is already published with this tree instead
   of skipping it on its name alone. The crates and their order are unchanged.
 
+### Removed
+
+- **Intel macOS (`x86_64-apple-darwin`) is no longer built or published.** From
+  this release there is no Intel macOS archive on the GitHub Release, and the
+  Homebrew formula installs on Apple Silicon only (`aarch64-apple-darwin`).
+  Earlier releases keep their Intel archives.
+
 ### Fixed
 
 - `krypt` now builds against `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649

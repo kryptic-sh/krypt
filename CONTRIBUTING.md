@@ -96,7 +96,7 @@ contributors don't need to do anything.
 Pushing a `v*` tag runs, on top of the usual fmt / clippy / test / deny /
 machete jobs:
 
-1. `build` — 6 target archives + sha256 sidecars
+1. `build` — one archive per release target, plus sha256 sidecars
 2. `release` — create the GitHub Release
 3. `publish-crates` — publish to crates.io, idempotent (skips already-published
    versions) with 429 retries

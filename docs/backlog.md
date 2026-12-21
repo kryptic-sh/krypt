@@ -274,8 +274,7 @@ since logging a battery reading only works on Linux.
 - **Not reviewed** beyond a scan for platform-specific code (`cfg`, direct env
   reads, process spawns, path separators): `update` (gix pull), `setup` template
   writers, `adopt`, `doctor`, `deploy` manifest handling, `include`.
-- The `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` and
-  `aarch64-unknown-linux-gnu` release targets are compiled by the `build` job
-  but no tests run on them.
+- The `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release
+  targets are compiled by the `build` job but no tests run on them.
 - `unix_mode_is_preserved` in `tests/copy_engine.rs` is Unix-only by nature
   (Windows has no mode bits); no Windows counterpart checks file attributes.
