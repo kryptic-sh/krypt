@@ -8,7 +8,9 @@ $GITHUB_STEP_SUMMARY when that is set.
 
 A path no rule below recognises selects every job: a file this script does not
 know about is one it cannot prove harmless. `--all REASON` selects every job
-without reading stdin (pushes, tags and manual runs). `--self-test` checks the
+without reading stdin (pushes, tags and manual runs). A job in MAIN_ONLY is
+selected whenever $GITHUB_REF is `refs/heads/main`, and skipped on every other
+ref, whichever files changed. `--self-test` checks the
 rules against fixed path lists.
 
 Follows tmxr's .github/scripts/ci-scope.py, minus its crate dependency graph:
@@ -27,7 +29,22 @@ from fnmatch import fnmatch
 # fails the run when its needs and this list differ, so a new job must be
 # added to both; one gated on a name missing here would read null and be
 # skipped on every event.
-JOBS = ["fmt", "clippy", "test", "distro", "deny", "audit", "machete", "build"]
+JOBS = [
+    "fmt",
+    "clippy",
+    "test",
+    "distro",
+    "deny",
+    "audit",
+    "machete",
+    "build",
+    "rehearse-release",
+]
+
+# Jobs that run on main alone, as a dry run of the release, whatever files
+# changed: no path selects them, and `restrict_to_ref` selects them on main.
+MAIN_ONLY = ["rehearse-release"]
+MAIN_REF = "refs/heads/main"
 
 # Jobs that compile, lint or scan the workspace's code: any crate selects them.
 CODE_JOBS = ["fmt", "clippy", "test", "distro", "machete", "build"]
@@ -54,7 +71,8 @@ NOTHING = [
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/CODEOWNERS",
     ".github/dependabot.yml",
-    # Release packaging: read only by the publish jobs, which run on tags.
+    # Release packaging: read only by the publish jobs, which run on tags, and
+    # by the release rehearsal, which runs on main.
     "pkg/*",
 ]
 
@@ -107,6 +125,15 @@ def choose(paths):
             continue
         else:
             select(JOBS, f"`{path}` matches no rule")
+    for job in MAIN_ONLY:
+        reasons[job] = []
+    return reasons
+
+
+def restrict_to_ref(reasons, ref):
+    """Select the main-only jobs on main and skip them on every other ref."""
+    for job in MAIN_ONLY:
+        reasons[job] = [f"a run of `{MAIN_REF}` rehearses the release"] if ref == MAIN_REF else []
     return reasons
 
 
@@ -114,9 +141,13 @@ def summary(reasons, header):
     lines = [f"### PR job scope\n\n{header}\n", "| job | runs | why |", "| --- | --- | --- |"]
     for job in JOBS:
         why = reasons[job]
+        none = (
+            f"runs on `{MAIN_REF}` only"
+            if job in MAIN_ONLY
+            else "no changed file is an input of this job"
+        )
         lines.append(
-            f"| `{job}` | {'yes' if why else 'skipped'} | "
-            f"{'; '.join(why) if why else 'no changed file is an input of this job'} |"
+            f"| `{job}` | {'yes' if why else 'skipped'} | {'; '.join(why) if why else none} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -132,7 +163,9 @@ class Rules(unittest.TestCase):
         )
 
     def test_unknown_path_runs_everything(self):
-        self.assertEqual(self.run_for("docs/a.md", "scripts/new.sh"), set(JOBS))
+        self.assertEqual(
+            self.run_for("docs/a.md", "scripts/new.sh"), set(JOBS) - set(MAIN_ONLY)
+        )
 
     def test_ci_inputs_run_everything(self):
         for p in (
@@ -144,7 +177,21 @@ class Rules(unittest.TestCase):
             "Cargo.lock",
             "rust-toolchain.toml",
         ):
-            self.assertEqual(self.run_for(p), set(JOBS), p)
+            self.assertEqual(self.run_for(p), set(JOBS) - set(MAIN_ONLY), p)
+
+    def test_main_only_jobs_follow_the_ref_not_the_files(self):
+        picked = lambda ref: {
+            j
+            for j, why in restrict_to_ref(choose(["Cargo.lock"]), ref).items()
+            if why
+        }
+        self.assertEqual(picked(MAIN_REF), set(JOBS))
+        self.assertEqual(picked("refs/pull/1/merge"), set(JOBS) - set(MAIN_ONLY))
+        self.assertEqual(picked("refs/tags/v1.0.0"), set(JOBS) - set(MAIN_ONLY))
+        self.assertEqual(
+            {j for j, why in restrict_to_ref(choose([]), MAIN_REF).items() if why},
+            set(MAIN_ONLY),
+        )
 
     def test_github_metadata_runs_nothing(self):
         self.assertEqual(
@@ -179,11 +226,13 @@ def main():
         result = unittest.main(argv=[sys.argv[0]], exit=False).result
         sys.exit(0 if result.wasSuccessful() else 1)
     if args[:1] == ["--all"] and len(args) == 2:
-        reasons = {job: [args[1]] for job in JOBS}
+        reasons = restrict_to_ref(
+            {job: [args[1]] for job in JOBS}, os.environ.get("GITHUB_REF", "")
+        )
         header = f"Every job runs: {args[1]}."
     elif not args:
         paths = [line.strip() for line in sys.stdin if line.strip()]
-        reasons = choose(paths)
+        reasons = restrict_to_ref(choose(paths), os.environ.get("GITHUB_REF", ""))
         header = f"Chosen from the files this pull request changes ({len(paths)})."
     else:
         sys.exit("usage: ci-scope.py [--all REASON | --self-test] < changed-paths")

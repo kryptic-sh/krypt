@@ -19,6 +19,19 @@ succeed or an unchosen one ran. Requiring it would also block dependabot PRs
 until CI is green. Whether to protect `main` at all is the owner's call; work
 lands on it directly today.
 
+### The distro digests no longer catch a new distro release
+
+The `distro` matrix in `.github/workflows/ci.yml` used to run on rolling tags
+(`archlinux:latest`, `debian:stable`, `ubuntu:latest`, `fedora:latest`) on
+purpose, so a distro release that broke `krypt deps` turned it red. The images
+are now pinned by index digest, so that early warning is gone until someone
+refreshes the digests, by hand: nothing bumps them, since Dependabot's docker
+ecosystem does not read workflow matrices and `.github/dependabot.yml` has no
+docker entry. Options: a scheduled job that runs the same matrix on the rolling
+tags, or a periodic digest refresh. Neither was done: the owner's rule pins
+every image by digest, which rules out the rolling-tag job, and a refresh
+schedule is a decision for the owner.
+
 ### `krypt <group> <name>` ignores `[meta] notify_backend`
 
 `dispatch::run_in_group` builds its notifier with
@@ -114,7 +127,7 @@ themselves while they run, so a spinner cannot draw over them.
 
 ### Release workflow trusts moving action tags
 
-`.github/workflows/ci.yml` pins the kryptic-sh/actions steps to an exact tag,
+`.github/workflows/ci.yml` pins the kryptic-sh/actions steps to an exact commit,
 but the third-party actions it still uses float on major tags
 (`actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`,
 `Swatinem/rust-cache`, `taiki-e/install-action`); `actions/download-artifact`
@@ -222,8 +235,7 @@ since logging a battery reading only works on Linux.
 
   `.github/scripts/ci-scope.py` still has `pkg/homebrew/krypt.rb.in`, now a file
   that does not exist, as a self-test path (harmless: it only has to be a `pkg/`
-  path), and its comment that `pkg/*` is "read only by the publish jobs, which
-  run on tags" is slightly stale: `rehearse-release` reads `pkg/aur` on `main`.
+  path).
 
 ## Not bugs
 

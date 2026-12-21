@@ -1,7 +1,7 @@
 # 01 — Shared CI and release actions
 
 Move `.github/workflows/ci.yml` onto the composite actions of
-`kryptic-sh/actions`, pinned to an exact tag that Dependabot bumps, following
+`kryptic-sh/actions`, pinned to an exact commit that Dependabot bumps, following
 the org's migration plan. Nothing a user installs changes: the same archives,
 checksums, crates and package channels are published.
 

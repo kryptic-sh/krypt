@@ -39,8 +39,9 @@ updates:
     labels:
       - dependencies
       - github-actions
-    # The kryptic-sh/actions steps are pinned to an exact tag, so Dependabot
-    # bumps them. The third-party actions float on major tags (`@v2`), which
+    # The kryptic-sh/actions steps are pinned to an exact commit with a
+    # `# vX.Y.Z` comment, and Dependabot bumps the commit and updates that
+    # comment. The third-party actions float on major tags (`@v2`), which
     # already track every minor and patch release; Dependabot would still
     # propose pinning them to the newest full tag at the time it runs, which
     # can be older than what the floating tag resolves to (in September 2026
