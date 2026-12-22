@@ -72,11 +72,11 @@ CLI crate stays thin.
 A pull request runs only the CI jobs whose inputs it changes: a change only to
 `docs/` or Markdown runs none of the check jobs (`README.md` and `LICENSE` run
 `build`, which packages them), a change to any crate runs the jobs that format,
-lint, test and build the code (plus `cargo-deny` for a crate's `Cargo.toml`),
-and a change to the workflow, the lockfile or the toolchain runs everything.
-`.github/scripts/ci-scope.py` has the rules, each run's summary says why every
-job ran or skipped, and `CI result` is the one check that sums them up. Pushes
-to `main`, release tags and manual runs always run every job.
+lint, test and build the code (with `cargo-deny` in the Linux one for a crate's
+`Cargo.toml`), and a change to the workflow, the lockfile or the toolchain runs
+everything. `.github/scripts/ci-scope.py` has the rules, each run's summary says
+why every job ran or skipped, and `CI result` is the one check that sums them
+up. Pushes to `main`, release tags and manual runs always run every check.
 
 ## Release secrets
 
@@ -93,8 +93,8 @@ provisioned **at the kryptic.sh org level** and inherited by this repo:
 Org admins manage these at `kryptic-sh/.github` org settings. Individual repo
 contributors don't need to do anything.
 
-Pushing a `v*` tag runs, on top of the usual fmt / clippy / test / deny /
-machete jobs:
+Pushing a `v*` tag runs, on top of the usual check jobs (`linux`, `windows`,
+`macos` and `distro`):
 
 1. `build` — one archive per release target, plus sha256 sidecars
 2. `release` — create the GitHub Release

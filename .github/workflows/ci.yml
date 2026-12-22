@@ -1,11 +1,13 @@
 name: CI
 
-# fmt, clippy, tests, the distro containers and dependency hygiene. Pushes to
-# main also build the release binaries and rehearse the release; a `v*` tag
-# publishes it: the GitHub Release with its notes and every archive, then
-# crates.io, and the AUR, Homebrew and Scoop. The checks and the release steps
-# that have one are the shared actions of kryptic-sh/actions, pinned to an
-# exact commit; see docs/plan/01-shared-actions.md.
+# Clippy and the tests are one job each for Linux, Windows and macOS, with
+# formatting and dependency hygiene in the Linux one; the distro containers are
+# Linux jobs of their own. Pushes to main also build the release binaries and
+# rehearse the release; a `v*` tag publishes it: the GitHub Release with its
+# notes and every archive, then crates.io, and the AUR, Homebrew and Scoop. The
+# checks and the release steps that have one are the shared actions of
+# kryptic-sh/actions, pinned to an exact commit; see
+# docs/plan/01-shared-actions.md.
 
 on:
   push:
@@ -39,16 +41,17 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # Which check jobs this run needs. A pull request runs the jobs whose
-  # inputs its changed files touch (.github/scripts/ci-scope.py has the
-  # rules, and the run summary lists every job with why it ran or skipped);
-  # every other event runs them all, so a tag is checked in full before
-  # tag-release-status reads the results.
+  # Which check jobs this run needs, and which of the linux job's checks that
+  # not every change needs. A pull request runs those whose inputs its changed
+  # files touch (.github/scripts/ci-scope.py has the rules, and the run summary
+  # lists each with why it ran or skipped); every other event runs them all, so
+  # a tag is checked in full before tag-release-status reads the results.
   changes:
     name: choose jobs
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.scope.outputs.run }}
+      linux-checks: ${{ steps.scope.outputs.linux-checks }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -61,65 +64,70 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            run=$(git diff --no-renames --name-only HEAD^1 HEAD | python3 .github/scripts/ci-scope.py)
+            outputs=$(git diff --no-renames --name-only HEAD^1 HEAD | python3 .github/scripts/ci-scope.py)
           else
-            run=$(python3 .github/scripts/ci-scope.py --all "a $GITHUB_EVENT_NAME run checks everything")
+            outputs=$(python3 .github/scripts/ci-scope.py --all "a $GITHUB_EVENT_NAME run checks everything")
           fi
-          echo "$run"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "$outputs" | tee -a "$GITHUB_OUTPUT"
 
-  fmt:
-    name: cargo fmt --check
+  # The checks that run on every OS are one job per OS, because macOS runners
+  # are scarce and a job per check queues for one each time. `rust-checks` runs
+  # clippy, the build, the tests and the doc tests on the toolchain
+  # rust-toolchain.toml pins, and a failing check does not stop the others.
+  # Formatting, cargo-machete, cargo-deny and cargo-audit give the same verdict
+  # on every OS, so only this job runs them, the last two when ci-scope.py
+  # selects them. cargo-audit fails only on vulnerabilities; unmaintained,
+  # unsound and yanked crates are reported as warnings.
+  linux:
+    name: Linux (fmt, clippy, tests, machete, deny, audit)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['fmt']
+    if: fromJSON(needs.changes.outputs.run)['linux']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          components: rustfmt
-          cache: 'false'
-      - run: cargo fmt --all -- --check
+          all-features: 'true'
+          extra-clippy-args: --all-features
+          fmt: 'true'
+          machete: 'true'
+          deny: ${{ fromJSON(needs.changes.outputs.linux-checks)['deny'] }}
+          audit: ${{ fromJSON(needs.changes.outputs.linux-checks)['audit'] }}
 
-  clippy:
-    name: cargo clippy
+  # The `linux` job's checks that depend on the OS.
+  windows:
+    name: Windows (clippy, tests)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['clippy']
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    if: fromJSON(needs.changes.outputs.run)['windows']
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          components: clippy
-      - run: cargo clippy --all-targets --all-features --workspace -- -D warnings
+          all-features: 'true'
+          extra-clippy-args: --all-features
 
-  test:
-    name: cargo test
+  # The `linux` job's checks that depend on the OS.
+  macos:
+    name: macOS (clippy, tests)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['test']
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    if: fromJSON(needs.changes.outputs.run)['macos']
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-      - uses: taiki-e/install-action@v2
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          tool: nextest
-      - run: cargo nextest run --workspace --all-features
-      - run: cargo test --doc --workspace --all-features
+          all-features: 'true'
+          extra-clippy-args: --all-features
 
   # The test suite and `krypt deps` against real package managers, one container
   # per distro family krypt-pkg supports. Uses the pinned rust-toolchain.toml,
@@ -182,48 +190,6 @@ jobs:
       - name: krypt deps against the distro's package manager
         run: sh .github/distro/check-deps.sh target/debug/krypt ${{ matrix.manager }}
 
-  # The three dependency checks install no toolchain: the runner's stable
-  # cargo runs each tool, and RUSTUP_TOOLCHAIN keeps rustup from looking for
-  # the channel rust-toolchain.toml pins, which these jobs do not install.
-  deny:
-    name: cargo-deny
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['deny']
-    runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  # Fails only on vulnerabilities; unmaintained, unsound and yanked crates
-  # are reported as warnings.
-  audit:
-    name: cargo-audit
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['audit']
-    runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    steps:
-      - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/cargo-audit@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  machete:
-    name: cargo-machete
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['machete']
-    runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: kryptic-sh/actions/machete@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
   # A bad tag must fail before anything is public, and the github-release
   # job makes the release public. On a v* ref this checks the tag against
   # krypt-cli's Cargo.toml version and that the changelog has the tag's
@@ -269,7 +235,7 @@ jobs:
   # is allowed there, but a failed or cancelled one still stops it.
   build:
     name: Package ${{ matrix.target }} (dry run; publishes on v* tags)
-    needs: [changes, preflight, fmt, clippy, test, distro, deny, audit, machete]
+    needs: [changes, preflight, linux, windows, macos, distro]
     if: >-
       (github.event_name != 'pull_request' && success())
       || (github.event_name == 'pull_request'
@@ -399,13 +365,10 @@ jobs:
     needs:
       [
         changes,
-        fmt,
-        clippy,
-        test,
+        linux,
+        windows,
+        macos,
         distro,
-        deny,
-        audit,
-        machete,
         build,
         rehearse-release,
       ]
@@ -495,18 +458,7 @@ jobs:
   # needs no list to be added to.
   publish-crates:
     name: Publish to crates.io
-    needs:
-      [
-        fmt,
-        clippy,
-        test,
-        distro,
-        deny,
-        audit,
-        machete,
-        build,
-        github-release,
-      ]
+    needs: [linux, windows, macos, distro, build, github-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -640,7 +592,7 @@ jobs:
   # `release` environment; a dry run reads no secret.
   rehearse-release:
     name: Rehearse the release (dry run; publishes on v* tags)
-    needs: [changes, fmt, clippy, test, deny]
+    needs: [changes, linux, windows, macos]
     if: fromJSON(needs.changes.outputs.run)['rehearse-release']
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -724,13 +676,10 @@ jobs:
     needs:
       [
         preflight,
-        fmt,
-        clippy,
-        test,
+        linux,
+        windows,
+        macos,
         distro,
-        deny,
-        audit,
-        machete,
         build,
         github-release,
         publish-crates,

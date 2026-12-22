@@ -56,8 +56,9 @@ execute. If you want that, track or open an issue.
 
 ## Dependencies
 
-`cargo deny` runs as its own CI job on every push to `main` and every pull
-request, checking RUSTSEC advisories along with the license and source rules in
-[`deny.toml`](deny.toml). Dependabot opens grouped dependency PRs weekly (see
-[`.github/dependabot.yml`](.github/dependabot.yml)). Neither files issues
-automatically — a failing `cargo deny` shows up as a red CI job.
+`cargo deny` runs in the Linux CI job on every push to `main` and on every pull
+request that changes a file it reads, checking RUSTSEC advisories along with the
+license and source rules in [`deny.toml`](deny.toml). Dependabot opens grouped
+dependency PRs weekly (see [`.github/dependabot.yml`](.github/dependabot.yml)).
+Neither files issues automatically — a failing `cargo deny` shows up as a red CI
+job.

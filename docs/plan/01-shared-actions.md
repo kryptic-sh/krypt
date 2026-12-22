@@ -7,11 +7,11 @@ checksums, crates and package channels are published.
 
 ## What moved
 
-- Checks: `rust-setup` for the toolchain (it follows `rust-toolchain.toml`, so
-  clippy and the tests no longer run on latest stable), and the `cargo-deny`,
-  `cargo-audit` and `machete` actions for the dependency checks. `changes` and
-  `distro` are as before: `distro` runs in distro containers, which the actions
-  cannot express.
+- Checks: `rust-checks`, in one job each for Linux, Windows and macOS. It
+  follows `rust-toolchain.toml`, so clippy and the tests no longer run on latest
+  stable. Formatting, cargo-machete, cargo-deny and cargo-audit run in the Linux
+  job, the last two only when `changes` selects them. `distro` is as before: it
+  runs in distro containers, which the actions cannot express.
 - Release: a `preflight` job (tag against the workspace version, and a
   `github-release` dry run), `github-release` for the release itself, then
   `crates-publish` with a crates.io confirmation, and `aur-bin`, `brew-tap` and

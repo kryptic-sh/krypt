@@ -13,11 +13,11 @@ nothing makes a pull request wait for CI. Since pull requests now run only the
 jobs their changes need, the individual check jobs are the wrong thing to
 require: GitHub counts a required check that was skipped by its `if:` as
 passing, so one that `changes` skipped would let the merge through, and matrix
-job names such as `cargo clippy (ubuntu-latest)` make per-job requirements
-fragile. `CI result` is the job made for it: it fails when a chosen job did not
-succeed or an unchosen one ran. Requiring it would also block dependabot PRs
-until CI is green. Whether to protect `main` at all is the owner's call; work
-lands on it directly today.
+job names such as `distro (arch)` make per-job requirements fragile. `CI result`
+is the job made for it: it fails when a chosen job did not succeed or an
+unchosen one ran. Requiring it would also block dependabot PRs until CI is
+green. Whether to protect `main` at all is the owner's call; work lands on it
+directly today.
 
 ### The distro digests no longer catch a new distro release
 
@@ -72,14 +72,13 @@ change).
 
 ### CI lints on the pinned toolchain only
 
-The `clippy` and `test` jobs now follow `rust-toolchain.toml` (through
-`rust-setup`, with no `toolchain: stable` override), so every job that builds
-Rust, the `distro` containers and `build` included, runs the pinned release
-(`deny`, `audit` and `machete` run the runner's stable cargo). A lint that only
-a newer stable has is not seen until the pin moves. Options: a separate stable
-clippy leg (the early warning back, at the cost of a red job whenever a new lint
-lands), or leaving it. Nothing was run to measure what a stable leg would flag
-today.
+The `linux`, `windows` and `macos` jobs follow `rust-toolchain.toml` (through
+`rust-checks`, with no `toolchain` input), so every job that builds Rust, the
+`distro` containers and `build` included, runs the pinned release. A lint that
+only a newer stable has is not seen until the pin moves. Options: a separate
+stable clippy leg (the early warning back, at the cost of a red job whenever a
+new lint lands), or leaving it. Nothing was run to measure what a stable leg
+would flag today.
 
 ### Windows notifications use Windows PowerShell 5.1
 
@@ -130,10 +129,10 @@ themselves while they run, so a spinner cannot draw over them.
 `.github/workflows/ci.yml` pins the kryptic-sh/actions steps to an exact commit,
 but the third-party actions it still uses float on major tags
 (`actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`,
-`Swatinem/rust-cache`, `taiki-e/install-action`); `actions/download-artifact`
-runs in the job that holds `contents: write`. Pinning them to commit SHAs (with
-Dependabot bumping them) would close it. Raised while ruling out a compromised
-release; nothing was found wrong.
+`Swatinem/rust-cache`); `actions/download-artifact` runs in the job that holds
+`contents: write`. Pinning them to commit SHAs (with Dependabot bumping them)
+would close it. Raised while ruling out a compromised release; nothing was found
+wrong.
 
 ### `link` does not name the conflicts it skips
 
@@ -217,12 +216,12 @@ since logging a battery reading only works on Linux.
 
 - **The release through the shared actions is unverified.** `ci.yml` now
   releases through kryptic-sh/actions (`github-release`, `crates-publish`,
-  `aur-bin`, `brew-tap`, `scoop-bucket`), and the checks run on `rust-setup`,
-  `cargo-deny`, `cargo-audit` and `machete`. None of it has run on a tag: the
-  next tag is the first real publish, and the run's `tag-release status` job is
-  its verdict. Before it, only the `main` rehearsal (`rehearse-release`)
-  exercises these actions. Its package-channel dry runs happen only while the
-  current version's release exists, so the bump commit's own run skips them.
+  `aur-bin`, `brew-tap`, `scoop-bucket`), and the checks run on `rust-checks`.
+  None of it has run on a tag: the next tag is the first real publish, and the
+  run's `tag-release status` job is its verdict. Before it, only the `main`
+  rehearsal (`rehearse-release`) exercises these actions. Its package-channel
+  dry runs happen only while the current version's release exists, so the bump
+  commit's own run skips them.
 
   `CARGO_REGISTRY_TOKEN`, `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY` are
   organisation secrets today. The jobs that read them run in the `release`
