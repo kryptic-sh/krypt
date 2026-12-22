@@ -8,6 +8,8 @@ patch bumps.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 
 - **`krypt --completions <SHELL>`** prints a completion script (bash, zsh, fish,
@@ -20,22 +22,15 @@ patch bumps.
 
 ### Changed
 
-- **A release's notes are the changelog's section for the tag**, not GitHub's
-  generated list of commits. The files attached to it are the same as before:
-  every archive with its `.sha256`, and `SHA256SUMS`. A tag whose version has no
-  changelog section, or does not match the workspace version, now fails before
-  anything is published.
-- **A prerelease tag (one with a hyphen, such as `v0.8.0-rc1`) no longer
-  publishes to the AUR, the Homebrew tap or the Scoop bucket.** makepkg rejects
-  a hyphenated version, and the stable tap and bucket should not hold a
-  prerelease. The GitHub Release (marked a prerelease) and crates.io are
-  unchanged.
-- **The package descriptions changed.** The AUR package, the Homebrew formula,
-  the Scoop manifest and `krypt-cli` on crates.io now all read "Cross-platform,
-  config-driven dotfiles manager" from `Cargo.toml` (the AUR adds " (binary
-  release)"), and `krypt --help` opens with the same text. The old text ended in
-  a period, which `brew style` rejects. The new text does not change what the
-  formula and manifest install or test.
+- **A GitHub Release's notes are now the version's section of `CHANGELOG.md`**,
+  in place of GitHub's generated notes (a compare link, after any merged pull
+  requests).
+- **A prerelease tag (one with a hyphen, such as `-rc1`) no longer publishes to
+  the AUR, the Homebrew tap or the Scoop bucket.** It still makes a GitHub
+  Release, marked as a prerelease, and publishes to crates.io.
+- **The package description is now "Cross-platform, config-driven dotfiles
+  manager"** in the AUR package (which adds " (binary release)"), the Homebrew
+  formula, the Scoop manifest, `krypt-cli` on crates.io and `krypt --help`.
 - **The AUR, Homebrew and Scoop packages name
   <https://www.kryptic.sh/projects/krypt/> as krypt's homepage**, in place of
   the GitHub repository, and every crate on crates.io now lists it as its
@@ -46,25 +41,22 @@ patch bumps.
   place of a copy of krypt's MIT license; krypt itself is still MIT.
 - **Every crate on crates.io now ships the MIT `LICENSE` text**; the packages
   had none.
-- **crates.io publishing builds each crate from its package before uploading
-  it**, and compares a version that is already published with this tree instead
-  of skipping it on its name alone. The crates and their order are unchanged.
 
 ### Removed
 
 - **Intel macOS (`x86_64-apple-darwin`) is no longer built or published.** From
   this release there is no Intel macOS archive on the GitHub Release, and the
-  Homebrew formula installs on Apple Silicon only (`aarch64-apple-darwin`).
-  Earlier releases keep their Intel archives.
+  Homebrew formula installs on Apple Silicon only (`aarch64-apple-darwin`). On
+  an Intel Mac, build from source with `cargo install krypt-cli` (Rust 1.95 or
+  newer); CI no longer builds that target. Earlier releases keep their Intel
+  archives.
 
 ### Fixed
 
-- `krypt` now builds against `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649
-  (`RawValue` validation skipped for map input), RUSTSEC-2026-0650 (stack
-  overflow parsing untrusted input) and RUSTSEC-2026-0659 (non-UTF-8 error
-  message for a `bool` map key). The lockfile also moves off the yanked `serde`
-  1.0.229 family (`serde`, `serde_core`, `serde_derive`), `sha2` 0.11.2 and
-  `pin-project-lite` 0.2.18.
+- `krypt` now builds against `serde_json` 1.0.157, past RUSTSEC-2026-0649, -0650
+  and -0659, none of which krypt was exposed to. The lockfile also moves off the
+  yanked `serde` 1.0.229 family (`serde`, `serde_core`, `serde_derive`), `sha2`
+  0.11.2 and `pin-project-lite` 0.2.18.
 
 ## [0.7.0] - 2026-11-27
 
