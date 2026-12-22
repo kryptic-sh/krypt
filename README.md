@@ -116,6 +116,14 @@ Useful subcommands:
 | `krypt <group> <name>`             | generic dispatcher for any group                                                    |
 | `krypt battery {report,log,clear}` | built-in battery state utility                                                      |
 
+`krypt --completions <SHELL>` prints a completion script (bash, zsh, fish,
+powershell or elvish), `krypt --man` the man page, and `krypt --man-dir <DIR>`
+writes a page for krypt and each subcommand into an existing directory. The AUR
+and Homebrew packages install the bash, zsh and fish completions and the pages;
+with Scoop, enable PowerShell completions by adding
+`krypt --completions powershell | Out-String | Invoke-Expression` to your
+`$PROFILE`.
+
 `krypt adopt` with no paths walks the manifest and copies every deployed file
 you edited in place back to its repo source, except `[[template]]` destinations:
 those hold per-machine values (your git identity, a monitor layout) that do not

@@ -18,11 +18,20 @@ path = "src/main.rs"
 
 # Package channel values Cargo has no field for, read by the kryptic-sh/actions
 # packaging actions (aur-bin, brew-tap, scoop-bucket).
+[package.metadata.kryptic]
+completions = true # `krypt --completions bash|zsh|fish`
+man = "dir" # `krypt --man-dir <DIR>`, a page per command
+
 [package.metadata.kryptic.aur]
 depends = ["glibc"]
 
+[package.metadata.kryptic.scoop]
+notes = "Enable PowerShell completions: add 'krypt --completions powershell | Out-String | Invoke-Expression' to your $PROFILE."
+
 [dependencies]
 clap               = { workspace = true }
+clap_complete      = { workspace = true }
+clap_mangen        = { workspace = true }
 color-eyre         = { workspace = true }
 serde_json         = { workspace = true }
 tracing-subscriber = { workspace = true }

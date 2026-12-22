@@ -8,6 +8,16 @@ patch bumps.
 
 ## [Unreleased]
 
+### Added
+
+- **`krypt --completions <SHELL>`** prints a completion script (bash, zsh, fish,
+  powershell or elvish), **`krypt --man`** prints the man page, and
+  **`krypt --man-dir <DIR>`** writes `krypt.1` and a page per subcommand into an
+  existing directory. None of them reads a config, a repo or the home directory.
+- **The AUR package and the Homebrew formula install bash, zsh and fish
+  completions and every man page.** The Scoop package installs neither; its
+  notes say how to enable the PowerShell completions.
+
 ### Changed
 
 - **A release's notes are the changelog's section for the tag**, not GitHub's
@@ -24,8 +34,8 @@ patch bumps.
   the Scoop manifest and `krypt-cli` on crates.io now all read "Cross-platform,
   config-driven dotfiles manager" from `Cargo.toml` (the AUR adds " (binary
   release)"), and `krypt --help` opens with the same text. The old text ended in
-  a period, which `brew style` rejects. The formula and manifest install and
-  test the same files as before.
+  a period, which `brew style` rejects. The new text does not change what the
+  formula and manifest install or test.
 - **The AUR, Homebrew and Scoop packages name
   <https://www.kryptic.sh/projects/krypt/> as krypt's homepage**, in place of
   the GitHub repository, and every crate on crates.io now lists it as its

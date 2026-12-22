@@ -1648,3 +1648,92 @@ fn test_battery_log_creates_file() {
         "log row should be CSV (comma-separated): {content}"
     );
 }
+
+// ─── Completions and man pages ────────────────────────────────────────────────
+
+/// A `krypt` command with no home directory in its environment, run in `cwd`.
+fn homeless_cmd(cwd: &Path) -> Command {
+    let mut c = Command::cargo_bin("krypt").expect("find krypt binary");
+    c.env_clear().current_dir(cwd);
+    if let Some(v) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", v);
+    }
+    c
+}
+
+/// Run a documentation flag that must succeed, and return what it printed.
+fn printed(cwd: &Path, args: &[&str]) -> String {
+    let output = homeless_cmd(cwd).args(args).output().expect("run krypt");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{args:?}: {stderr}");
+    assert_eq!(stderr, "", "{args:?}");
+    String::from_utf8(output.stdout).expect("output is UTF-8")
+}
+
+/// `--completions`, `--man` and `--man-dir` need no home directory, and do not
+/// read the config in the current directory, which is broken here.
+#[test]
+fn test_docs_flags_need_no_home_or_config() {
+    let tmp = TempDir::new().expect("create temp dir");
+    let cwd = tmp.path();
+    fs::write(cwd.join(".krypt.toml"), "not toml [").expect("write config");
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let script = printed(cwd, &["--completions", shell]);
+        assert!(script.contains("battery"), "{shell}: {script:?}");
+    }
+    let script = printed(cwd, &["--completions", "powershell"]);
+    assert!(script.contains("Register-ArgumentCompleter"), "{script:?}");
+
+    let man = printed(cwd, &["--man"]);
+    assert!(man.contains(".TH krypt 1 "), "{man:?}");
+
+    let pages = cwd.join("pages");
+    fs::create_dir(&pages).expect("create page dir");
+    assert_eq!(printed(cwd, &["--man-dir", "pages"]), "");
+    let root = fs::read_to_string(pages.join("krypt.1")).expect("read krypt.1");
+    assert_eq!(man, root);
+}
+
+#[test]
+fn test_man_dir_fails_when_the_directory_is_missing() {
+    let tmp = TempDir::new().expect("create temp dir");
+    let output = homeless_cmd(tmp.path())
+        .args(["--man-dir", "missing"])
+        .output()
+        .expect("run krypt");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("writing man pages into missing"),
+        "{stderr}"
+    );
+    assert!(!tmp.path().join("missing").exists());
+}
+
+#[test]
+fn test_docs_flags_refuse_other_arguments() {
+    let tmp = TempDir::new().expect("create temp dir");
+    for args in [
+        &["--man", "--completions", "bash"][..],
+        &["--man-dir", ".", "--man"],
+        &["--man-dir", ".", "--completions", "bash"],
+        &["--man", "version"],
+        &["--completions", "bash", "link"],
+        &["--man-dir", ".", "doctor"],
+        // An external subcommand (`krypt <group>`), alone and with two flags.
+        &["--man", "some-group"],
+        &["--man", "--completions", "bash", "some-group"],
+    ] {
+        let output = homeless_cmd(tmp.path())
+            .args(args)
+            .output()
+            .expect("run krypt");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("cannot be used with"), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    let written = fs::read_dir(tmp.path()).expect("read temp dir").count();
+    assert_eq!(written, 0, "a refused command line wrote a file");
+}

@@ -3,6 +3,8 @@
 //! This is the CLI entrypoint. Real logic lives in `krypt-core`. This crate
 //! is intentionally thin: clap wiring + delegation.
 
+mod docgen;
+
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 use color_eyre::Result;
 use krypt_core::adopt::{AdoptEditsOpts, AdoptError, AdoptOpts, adopt, adopt_edits, same_path};
 use krypt_core::battery::{BatteryError, BatteryReader, default_reader};
@@ -57,6 +60,18 @@ impl From<PlatformArg> for Platform {
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// Print the completion script for SHELL and exit.
+    #[arg(long, value_enum, value_name = "SHELL", exclusive = true)]
+    completions: Option<Shell>,
+
+    /// Print the krypt man page and exit.
+    #[arg(long, exclusive = true)]
+    man: bool,
+
+    /// Write the man pages of krypt and its subcommands into DIR and exit.
+    #[arg(long, value_name = "DIR", exclusive = true)]
+    man_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -496,6 +511,9 @@ fn main() -> Result<ExitCode> {
         .init();
 
     let cli = Cli::parse();
+    if docgen::run(&cli)? {
+        return Ok(ExitCode::SUCCESS);
+    }
 
     match cli.command {
         Some(Command::Version) | None => cmd_version(),
