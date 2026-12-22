@@ -97,7 +97,7 @@ Pushing a `v*` tag runs, on top of the usual check jobs (`linux`, `windows`,
 `macos` and `distro`):
 
 1. `build` — one archive per release target, plus sha256 sidecars
-2. `release` — create the GitHub Release
+2. `github-release` — create the GitHub Release
 3. `publish-crates` — publish to crates.io, idempotent (skips already-published
    versions) with 429 retries
 4. `aur-bin` — render PKGBUILD + push to `aur.archlinux.org/krypt-bin.git`
@@ -108,7 +108,9 @@ Pushing a `v*` tag runs, on top of the usual check jobs (`linux`, `windows`,
 (`unknown-git = "deny"`) so one cannot slip in unnoticed and stop the crates
 publishing.
 
-If any step fails, retry with `gh workflow run ci.yml --ref v<version>`.
+If any step fails, re-run only the failed jobs with
+`gh run rerun <run-id> --failed`. A full run of the tag stops at
+`github-release` once the GitHub Release exists.
 
 ## License
 
