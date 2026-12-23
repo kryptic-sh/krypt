@@ -463,6 +463,19 @@ fn linked_elsewhere(env: &Env) -> (PathBuf, PathBuf) {
     (rp, work)
 }
 
+/// `link` run inside the repo finds `.krypt.toml` by a relative path, and the
+/// manifest must still say which repo that was.
+#[test]
+fn a_link_inside_the_repo_records_its_absolute_path() {
+    let env = Env::new();
+    let (rp, _work) = linked_elsewhere(&env);
+
+    cmd(&env).current_dir(&rp).arg("link").assert().success();
+
+    let manifest = fs::read_to_string(manifest_path(&env)).expect("read manifest");
+    assert!(!manifest.contains("\"repo_path\": \"\""), "{manifest}");
+}
+
 /// Without `--config`, `link`, `deps`, `validate` and `adopt` find the repo
 /// `krypt init` recorded, wherever it is.
 #[test]

@@ -125,7 +125,11 @@ enum Command {
     ///
     /// Manifest entries the config no longer produces are pruned: a file
     /// still as krypt wrote it is deleted, an edited one is left in place.
-    /// Not done when `--platform` overrides the host.
+    /// Not done when `--platform` overrides the host. Nothing is deleted
+    /// either, with a warning saying why, while the deployed files came from
+    /// another repo that is still there, an `include` matches no file, or a
+    /// `src_glob` they came from matches none. Files deployed from a repo that
+    /// is gone are left on disk.
     Link(DeployArgs),
 
     /// Remove every file recorded in the manifest.
@@ -994,10 +998,14 @@ fn print_link_report(r: &LinkReport, dry_run: bool) {
         );
     }
     let pruned = r.pruned_removed + r.pruned_kept + r.pruned_missing;
-    if pruned > 0 {
+    if r.pruned_kept > 0 && pruned == r.pruned_kept {
+        // All a held run reports, and it prunes nothing.
+        let verb = if dry_run { "would keep" } else { "kept" };
+        println!("  {verb}: {pruned} (no longer in the config, left on disk)");
+    } else if pruned > 0 {
         let verb = if dry_run { "would prune" } else { "pruned" };
         println!(
-            "  {verb}: {pruned} (removed {}, kept {} edited, {} already gone)",
+            "  {verb}: {pruned} (removed {}, kept {}, {} already gone)",
             r.pruned_removed, r.pruned_kept, r.pruned_missing
         );
     }

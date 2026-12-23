@@ -84,7 +84,12 @@ pub enum IncludeError {
 /// After include expansion, all `${VAR}` tokens in step args are eagerly
 /// resolved: krypt-internal vars first, process env second, unknown → error.
 pub fn load_with_includes(path: impl AsRef<Path>) -> Result<Config, IncludeError> {
-    let path = path.as_ref();
+    load_noting_unmatched(path.as_ref()).map(|(cfg, _)| cfg)
+}
+
+/// [`load_with_includes`], also returning every `include` that matched no
+/// file: whatever it declares is missing from the config.
+pub(crate) fn load_noting_unmatched(path: &Path) -> Result<(Config, Vec<PathBuf>), IncludeError> {
     let raw = read_file(path)?;
     let cfg = parse_str(&raw, path)?;
     let base_dir = path
@@ -93,10 +98,11 @@ pub fn load_with_includes(path: impl AsRef<Path>) -> Result<Config, IncludeError
         .to_path_buf();
     let canon = canonicalize_for_cycle(path)?;
     let mut visited = vec![canon];
-    let merged = expand_includes_inner(cfg, &base_dir, &mut visited, 0)?;
+    let mut unmatched = Vec::new();
+    let merged = expand_includes_inner(cfg, &base_dir, &mut visited, &mut unmatched, 0)?;
     let resolver = Resolver::new();
     let resolved = resolve_step_vars(merged, path, &resolver)?;
-    Ok(resolved)
+    Ok((resolved, unmatched))
 }
 
 /// Expand the `include` list in an already-parsed `cfg`, resolving patterns
@@ -106,7 +112,7 @@ pub fn load_with_includes(path: impl AsRef<Path>) -> Result<Config, IncludeError
 /// returned `Config` has its `include` field cleared.
 pub fn expand_includes(cfg: Config, base_dir: &Path) -> Result<Config, IncludeError> {
     let mut visited: Vec<PathBuf> = Vec::new();
-    expand_includes_inner(cfg, base_dir, &mut visited, 0)
+    expand_includes_inner(cfg, base_dir, &mut visited, &mut Vec::new(), 0)
 }
 
 // ─── Internal recursion ─────────────────────────────────────────────────────
@@ -115,6 +121,7 @@ fn expand_includes_inner(
     cfg: Config,
     base_dir: &Path,
     visited: &mut Vec<PathBuf>,
+    unmatched: &mut Vec<PathBuf>,
     depth: usize,
 ) -> Result<Config, IncludeError> {
     if cfg.include.is_empty() {
@@ -137,6 +144,9 @@ fn expand_includes_inner(
         let mut local = entries
             .collect::<Result<Vec<PathBuf>, _>>()
             .map_err(|e| failed(e.to_string()))?;
+        if local.is_empty() {
+            unmatched.push(base_dir.join(pattern));
+        }
         local.sort();
         for p in local {
             if !matched_paths.contains(&p) {
@@ -175,7 +185,7 @@ fn expand_includes_inner(
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
         visited.push(canon.clone());
-        let inc_cfg = expand_includes_inner(inc_cfg, &inc_base, visited, depth + 1)?;
+        let inc_cfg = expand_includes_inner(inc_cfg, &inc_base, visited, unmatched, depth + 1)?;
         visited.pop();
 
         // Merge the (fully expanded) included config on top.

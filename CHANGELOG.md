@@ -22,6 +22,33 @@ patch bumps.
 - **`include` patterns are found in a repo whose path contains `[`, `*` or
   `?`.** They matched nothing there, so `link` and `update` pruned every file
   the included configs had declared.
+- **`link`, `update` and `relink` delete nothing when the config may be missing
+  entries you still want.** They deploy, warn and keep every other deployed file
+  while the files came from another repo that is still there (running
+  `krypt link` in a second checkout used to delete whatever it did not declare),
+  while an `include` matches no file, or while a `src_glob` they came from
+  matches none (a renamed file or directory used to delete everything it had
+  declared). To let the prune run, move the old repo away, or fix or remove the
+  include or `[[link]]` entry. An include that is meant to be optional needs an
+  empty file that matches it. `krypt update` takes over from another checkout:
+  it holds that one run, records the configured repo, and prunes from the next.
+  `LinkReport::pruned_kept` counts held destinations too. An absolute `src`
+  outside the repo is deployed as before, but its destination is no longer
+  pruned when you drop it from the config: delete it yourself.
+- **A repo that is gone no longer takes its deployed files with it.** Files
+  deployed from a repo that has since been moved or deleted may be the only
+  copies, so krypt stops tracking them: one that another repo does not declare
+  stays on disk, and one that it declares with other content is a conflict. If
+  you moved your repo and changed files in it at the same time, run
+  `krypt link --force` once.
+- **The manifest records the repo by its absolute path.** `krypt link` run
+  inside the repo recorded an empty one. The first deploy over such a manifest
+  records the path and, if anything would be pruned, deletes nothing and says
+  so; the next one prunes.
+- **`krypt relink --platform` for another platform removes only what it writes
+  again.** It unlinked every deployed file first, although `link` never prunes
+  under `--platform`. Such a run no longer changes which repo the manifest
+  records, either.
 
 ## [0.8.0] - 2026-12-23
 

@@ -23,7 +23,7 @@ use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
-use crate::deploy::{DeployError, DeployOpts, LinkReport, link};
+use crate::deploy::{DeployError, DeployOpts, LinkReport, link_for_update};
 use crate::runner::RunnerError;
 use crate::tool_config::{ToolConfig, ToolConfigError};
 
@@ -222,13 +222,16 @@ pub fn update(opts: &UpdateOpts) -> Result<UpdateReport, UpdateError> {
         .and_then(|c| c.meta.krypt_min.as_deref())
         .and_then(version_warning_if_older);
 
-    let link_report = link(&DeployOpts {
-        config_path,
-        manifest_path: opts.manifest_path.clone(),
-        platform: None,
-        dry_run: opts.dry_run,
-        force: opts.force,
-    })?;
+    let link_report = link_for_update(
+        &DeployOpts {
+            config_path,
+            manifest_path: opts.manifest_path.clone(),
+            platform: None,
+            dry_run: opts.dry_run,
+            force: opts.force,
+        },
+        repo_path,
+    )?;
 
     let hooks_summary = crate::hooks::run(
         krypt_cfg.as_ref(),

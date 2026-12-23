@@ -23,8 +23,18 @@
 //!    produces (its entry was removed, or a `src_glob` stopped matching it). A
 //!    destination still holding what krypt wrote is deleted, one edited
 //!    since is left on disk. Skipped when `platform` overrides the host,
-//!    since the plan then describes another machine.
-//! 9. Update the manifest with what was written, save atomically.
+//!    since the plan then describes another machine. Held (nothing is deleted
+//!    or forgotten, with a warning) while that may not be safe: the manifest
+//!    records another repo that is still there, or none at all, an `include`
+//!    matches no file, or a `src_glob` that deployed files came from matches
+//!    none. When the recorded repo is gone, its records prove nothing: what
+//!    the plan lacks is forgotten and left on disk, and the rest is
+//!    overwritten only if it already holds the source's content.
+//! 9. Update the manifest with what was written, save atomically. A run that
+//!    is held for another repo, or under another `platform`, keeps the
+//!    recorded one, and records what it wrote from elsewhere with an absolute
+//!    source. `krypt update` takes the manifest over for the configured repo,
+//!    holding that one run.
 //!
 //! `unlink` is the inverse: iterate the manifest, hash each `dst`,
 //! delete only entries that still match the recorded hash (i.e.
@@ -34,11 +44,13 @@
 //!
 //! `relink` = unlink + link, except that everything `link` needs (config,
 //! plan, sources) is loaded and checked before `unlink` removes anything.
+//! It removes only what `link` will write again and, when the prune runs, what
+//! that would prune.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
@@ -46,6 +58,7 @@ use crate::config::{Config, ConfigError};
 use crate::copy::{
     Action, EntryKind, ExecError, ExecOpts, Plan, PlanError, Report, execute as execute_plan, plan,
 };
+use crate::include::load_noting_unmatched;
 use crate::manifest::{
     DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, entry_drift, hash_file,
 };
@@ -125,8 +138,10 @@ pub struct LinkReport {
     /// Destinations the config no longer produces, deleted because they
     /// still held what krypt last wrote.
     pub pruned_removed: usize,
-    /// Destinations the config no longer produces, left on disk because
-    /// they were edited since krypt wrote them. krypt stops tracking them.
+    /// Destinations the config no longer produces, left on disk: edited
+    /// since krypt wrote them, or deployed from a repo that is gone, which
+    /// krypt then stops tracking, or held (see the module docs), which it
+    /// goes on tracking.
     pub pruned_kept: usize,
     /// Destinations the config no longer produces that were already gone.
     pub pruned_missing: usize,
@@ -153,28 +168,89 @@ pub struct UnlinkReport {
 /// Deploy every entry in the config. Idempotent — re-runs over a clean
 /// state make no changes.
 pub fn link(opts: &DeployOpts) -> Result<LinkReport, DeployError> {
-    deploy(opts, prepare(opts)?)
+    deploy(opts, prepare(opts, None)?)
+}
+
+/// [`link`] for `krypt update`, whose `repo` is the configured one: deploying
+/// from it takes the manifest over from another repo that is still there.
+pub(crate) fn link_for_update(opts: &DeployOpts, repo: &Path) -> Result<LinkReport, DeployError> {
+    deploy(opts, prepare(opts, Some(repo))?)
+}
+
+/// What a deploy does with the destinations its plan no longer produces.
+#[derive(Clone, Copy, PartialEq)]
+enum Pruning {
+    /// Delete them.
+    Delete,
+    /// Forget them and leave them on disk: the repo they came from is gone, so
+    /// they may be the only copies.
+    Forget,
+    /// Delete and forget nothing.
+    Hold,
 }
 
 /// What a deploy works from, gathered before it touches any file.
 struct Prepared {
     repo_root: PathBuf,
+    /// `repo_root` made absolute, for the manifest to record.
+    recorded_root: PathBuf,
     raw_plan: Plan,
     manifest: Manifest,
+    pruning: Pruning,
+    /// The manifest goes on naming the repo it names.
+    keep_path: bool,
+    /// Destinations whose record does not make them krypt's to overwrite.
+    not_ours: HashSet<PathBuf>,
 }
 
-fn prepare(opts: &DeployOpts) -> Result<Prepared, DeployError> {
-    let (cfg, repo_root) = load_config(&opts.config_path)?;
+fn prepare(opts: &DeployOpts, updating: Option<&Path>) -> Result<Prepared, DeployError> {
+    let (cfg, repo_root, unmatched) = load_config(&opts.config_path)?;
     let resolver = build_resolver(opts.platform, &cfg);
 
     let raw_plan = plan(&cfg, &repo_root, &resolver)?;
-    let manifest =
-        Manifest::load(&opts.manifest_path)?.unwrap_or_else(|| Manifest::new(repo_root.clone()));
+    let recorded_root = absolute_root(&repo_root)?;
+    let manifest = Manifest::load(&opts.manifest_path)?
+        .unwrap_or_else(|| Manifest::new(recorded_root.clone()));
+
+    let host = opts.platform.is_none_or(|p| p == Platform::current());
+    let decided = recorded_elsewhere(&raw_plan, &manifest, &recorded_root, updating, host);
+    let (pruning, foreign) = match decided {
+        Some(decided) => decided,
+        None => match missing_from_plan(
+            &cfg,
+            &resolver,
+            &repo_root,
+            &recorded_root,
+            &unmatched,
+            &raw_plan,
+            &manifest,
+        ) {
+            Some(why) => {
+                tracing::warn!("deleting nothing: {why}");
+                (Pruning::Hold, false)
+            }
+            None => (Pruning::Delete, false),
+        },
+    };
+
+    // Another repo's manifest stays its own, and a `--platform` run, which
+    // prunes nothing, leaves the path for a later run to decide on.
+    let keep_path = foreign || !host;
+    // With the repo they came from gone, the records prove nothing.
+    let not_ours = if pruning == Pruning::Forget {
+        manifest.entries.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
 
     Ok(Prepared {
         repo_root,
+        recorded_root,
         raw_plan,
         manifest,
+        pruning,
+        keep_path,
+        not_ours,
     })
 }
 
@@ -182,12 +258,21 @@ fn prepare(opts: &DeployOpts) -> Result<Prepared, DeployError> {
 fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployError> {
     let Prepared {
         repo_root,
+        recorded_root,
         raw_plan,
         mut manifest,
+        pruning,
+        keep_path,
+        not_ours,
     } = prepared;
-    manifest.repo_path = repo_root.clone();
+    if !keep_path {
+        manifest.repo_path.clone_from(&recorded_root);
+    }
+    // A relative source is read against the recorded repo.
+    let absolute_src = !same_dir(&manifest.repo_path, &recorded_root);
 
-    let (narrowed, idempotent, templates_kept) = narrow_conflicts(&raw_plan, &manifest, opts.force);
+    let (narrowed, idempotent, templates_kept) =
+        narrow_conflicts(&raw_plan, &manifest, &not_ours, opts.force);
 
     let report = execute_plan(
         &narrowed,
@@ -209,10 +294,26 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
 
     let mut pruned = Pruned::default();
     if opts.platform.is_none_or(|p| p == Platform::current()) {
-        pruned = prune(&raw_plan, &mut manifest, opts.dry_run)?;
+        if pruning == Pruning::Hold {
+            pruned.kept = prunable(&raw_plan, &manifest, &recorded_root).count();
+        } else {
+            pruned = prune(
+                &raw_plan,
+                &mut manifest,
+                &recorded_root,
+                pruning == Pruning::Delete,
+                opts.dry_run,
+            )?;
+        }
     }
 
     if !opts.dry_run {
+        // What is written again is recorded again below.
+        if !keep_path {
+            for dst in &not_ours {
+                manifest.forget(dst);
+            }
+        }
         for w in &report.written {
             if let (Some(hash_src), Some(hash_dst)) = (&w.hash_src, &w.hash_dst) {
                 let src_rel = w
@@ -220,8 +321,13 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                     .strip_prefix(&repo_root)
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|_| w.src.clone());
+                let src = if absolute_src {
+                    recorded_root.join(src_rel)
+                } else {
+                    src_rel
+                };
                 manifest.record(ManifestEntry {
-                    src: src_rel,
+                    src,
                     dst: w.dst.clone(),
                     kind: w.kind,
                     hash_src: hash_src.clone(),
@@ -253,21 +359,28 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
         return Ok(UnlinkReport::default());
     };
 
-    let report = unlink_entries(&mut manifest, opts)?;
+    let report = unlink_entries(&mut manifest, opts, |_| true)?;
     if !opts.dry_run {
         manifest.save(&opts.manifest_path)?;
     }
     Ok(report)
 }
 
-/// Remove the destinations `manifest` records and forget them. The caller
-/// saves the manifest.
-fn unlink_entries(manifest: &mut Manifest, opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
+/// Remove the destinations `manifest` records that `only` accepts, and forget
+/// them. The caller saves the manifest.
+fn unlink_entries(
+    manifest: &mut Manifest,
+    opts: &DeployOpts,
+    only: impl Fn(&Path) -> bool,
+) -> Result<UnlinkReport, DeployError> {
     let mut report = UnlinkReport::default();
     let drift = detect_drift(manifest);
     let mut to_forget: Vec<PathBuf> = Vec::new();
 
     for d in drift {
+        if !only(&d.dst) {
+            continue;
+        }
         match d.status {
             DriftStatus::Clean => {
                 if !opts.dry_run {
@@ -310,18 +423,55 @@ fn unlink_entries(manifest: &mut Manifest, opts: &DeployOpts) -> Result<UnlinkRe
 /// config edits where you want a clean redeploy.
 ///
 /// The config is loaded and planned, and every source to be copied is opened,
-/// before anything is removed.
+/// before anything is removed. Only what will be written again is removed, and,
+/// when the prune runs (see the module docs; never under another `platform` than
+/// the host's), what it would prune.
 ///
 /// # Errors
 ///
 /// As [`link`]. An error from the config, the plan or a source leaves every
 /// destination as it was.
 pub fn relink(opts: &DeployOpts) -> Result<(UnlinkReport, LinkReport), DeployError> {
-    let mut prepared = prepare(opts)?;
-    let (next, ..) = narrow_conflicts(&prepared.raw_plan, &prepared.manifest, opts.force);
+    let mut prepared = prepare(opts, None)?;
+    let (next, ..) = narrow_conflicts(
+        &prepared.raw_plan,
+        &prepared.manifest,
+        &prepared.not_ours,
+        opts.force,
+    );
     check_sources(&next)?;
 
-    let u = unlink_entries(&mut prepared.manifest, opts)?;
+    let rewritten: HashSet<&Path> = next
+        .actions
+        .iter()
+        .filter(|a| matches!(a, Action::Copy { .. }))
+        .map(Action::dst)
+        .collect();
+    let remove_all = prepared.pruning == Pruning::Delete
+        && opts.platform.is_none_or(|p| p == Platform::current());
+    // Removing what `link` will neither write again nor prune loses it: a file
+    // another repo deployed, or one whose record proves nothing.
+    let pruned: HashSet<PathBuf> = prunable(
+        &prepared.raw_plan,
+        &prepared.manifest,
+        &prepared.recorded_root,
+    )
+    .map(|e| e.dst.clone())
+    .collect();
+    let left: HashSet<PathBuf> = stale(&prepared.raw_plan, &prepared.manifest)
+        .map(|e| &e.dst)
+        .filter(|dst| !pruned.contains(*dst))
+        .chain(
+            prepared
+                .not_ours
+                .iter()
+                .filter(|dst| !rewritten.contains(dst.as_path())),
+        )
+        .cloned()
+        .collect();
+    let u = unlink_entries(&mut prepared.manifest, opts, |dst| {
+        rewritten.contains(dst) || (remove_all && !left.contains(dst))
+    })?;
     if !opts.dry_run {
         prepared.manifest.save(&opts.manifest_path)?;
     }
@@ -334,10 +484,12 @@ pub fn relink(opts: &DeployOpts) -> Result<(UnlinkReport, LinkReport), DeployErr
 /// Walk `plan.actions` and, for each [`Action::Conflict`], either promote
 /// to [`Action::Copy`] (safe to overwrite), drop it (an edited
 /// `[[template]]` destination) or leave it alone (real conflict). Returns
-/// `(narrowed_plan, idempotent_count, templates_kept)`.
+/// `(narrowed_plan, idempotent_count, templates_kept)`. A destination in
+/// `not_ours` is overwritten only as one the manifest does not record.
 fn narrow_conflicts(
     plan: &crate::copy::Plan,
     manifest: &Manifest,
+    not_ours: &HashSet<PathBuf>,
     force: bool,
 ) -> (crate::copy::Plan, usize, usize) {
     let mut out = Vec::with_capacity(plan.actions.len());
@@ -356,10 +508,11 @@ fn narrow_conflicts(
                     });
                     continue;
                 }
-                let ours = manifest
-                    .entries
-                    .get(dst)
-                    .is_some_and(|entry| hash_matches_recorded(dst, &entry.hash_dst));
+                let ours = !not_ours.contains(dst)
+                    && manifest
+                        .entries
+                        .get(dst)
+                        .is_some_and(|entry| hash_matches_recorded(dst, &entry.hash_dst));
                 // A destination that already holds the source's bytes loses
                 // nothing by being written, and writing it records it, so a
                 // later source change deploys instead of conflicting forever.
@@ -396,6 +549,158 @@ fn narrow_conflicts(
         idempotent,
         templates_kept,
     )
+}
+
+/// The manifest entries `plan` no longer produces.
+fn stale<'a>(plan: &Plan, manifest: &'a Manifest) -> impl Iterator<Item = &'a ManifestEntry> {
+    let planned: HashSet<PathBuf> = plan.actions.iter().map(|a| a.dst().to_path_buf()).collect();
+    manifest
+        .entries
+        .values()
+        .filter(move |e| !planned.contains(&e.dst))
+}
+
+/// The [`stale`] entries that may be deleted or forgotten. An absolute source
+/// outside `root` was deployed from another repo, and is left to it.
+fn prunable<'a>(
+    plan: &Plan,
+    manifest: &'a Manifest,
+    root: &'a Path,
+) -> impl Iterator<Item = &'a ManifestEntry> {
+    stale(plan, manifest).filter(move |e| !e.src.is_absolute() || e.src.starts_with(root))
+}
+
+/// `root` as the manifest records it: absolute, since a command run inside the
+/// repo finds its config by a relative path, where `root` is empty.
+pub(crate) fn absolute_root(root: &Path) -> io::Result<PathBuf> {
+    std::path::absolute(if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    })
+}
+
+/// Whether `a` and `b` are one directory, or spelled the same where neither can
+/// be resolved.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canonical(a) == canonical(b)
+}
+
+/// What may be pruned, and whether the manifest stays another repo's, when it
+/// was not written from `root`. `None` when it was, or records nothing yet.
+fn recorded_elsewhere(
+    plan: &Plan,
+    manifest: &Manifest,
+    root: &Path,
+    updating: Option<&Path>,
+    host: bool,
+) -> Option<(Pruning, bool)> {
+    let recorded = &manifest.repo_path;
+    if manifest.entries.is_empty() || (recorded.is_absolute() && same_dir(recorded, root)) {
+        return None;
+    }
+    // Under another platform than the host's nothing is pruned, so there is
+    // nothing to say about it.
+    let anything_stale = host && prunable(plan, manifest, root).next().is_some();
+    let here = root.display();
+    // krypt 0.8.0 recorded a run from inside the repo as an empty path.
+    if !recorded.is_absolute() {
+        if !anything_stale {
+            return None;
+        }
+        tracing::warn!(
+            "deleting nothing: the manifest does not say which repo deployed its files. It now \
+             records {here}, and the next `krypt link` deletes what that no longer produces: if \
+             another repo deployed them, run krypt from there instead"
+        );
+        return Some((Pruning::Hold, false));
+    }
+    let there = recorded.display();
+    if !recorded.is_dir() {
+        if anything_stale {
+            tracing::warn!(
+                "the repo the files were deployed from, {there}, is gone: what {here} does not \
+                 produce stays on disk, and krypt stops tracking it"
+            );
+        }
+        return Some((Pruning::Forget, false));
+    }
+    if updating.is_some_and(|repo| same_dir(repo, root)) {
+        tracing::warn!(
+            "deleting nothing: the deployed files came from {there}, and `krypt update` deploys \
+             from {here}, which the manifest records from now on. The next deploy deletes what \
+             {here} no longer produces: copy, or declare in a [[link]], whatever you want to keep"
+        );
+        return Some((Pruning::Hold, false));
+    }
+    tracing::warn!(
+        "deleting nothing: the deployed files came from {there}, which is still there, and this \
+         is {here}. Run krypt from {there}. If this repo replaces it, run `krypt update` if it \
+         is the configured one, or move {there} away and run `krypt link` again"
+    );
+    Some((Pruning::Hold, true))
+}
+
+/// Why nothing may be deleted, when the plan looks to be missing entries: an
+/// `include` that matches no file, or a `src_glob` that matches none although
+/// deployed files came from it. A renamed directory looks like this.
+fn missing_from_plan(
+    cfg: &Config,
+    resolver: &Resolver,
+    repo_root: &Path,
+    recorded_root: &Path,
+    unmatched: &[PathBuf],
+    plan: &Plan,
+    manifest: &Manifest,
+) -> Option<String> {
+    let stale: Vec<_> = prunable(plan, manifest, recorded_root).collect();
+    if stale.is_empty() {
+        return None;
+    }
+    if let Some(include) = unmatched.first() {
+        return Some(format!(
+            "`include` matches no file at {}, so whatever it declared looks removed. Restore \
+             the file or drop the include; an optional one needs an empty file that matches it",
+            include.display()
+        ));
+    }
+    let options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    let current = resolver.platform().as_str();
+    cfg.links
+        .iter()
+        .filter(|link| link.platform.as_ref().is_none_or(|p| p.contains(current)))
+        .filter_map(|link| link.src_glob.as_deref())
+        .find(|src_glob| {
+            // Recorded sources carry no `./`, so the pattern must not either.
+            let relative: PathBuf = Path::new(src_glob)
+                .components()
+                .filter(|c| !matches!(c, Component::CurDir))
+                .collect();
+            let Ok(pattern) = glob::Pattern::new(&relative.to_string_lossy()) else {
+                return false;
+            };
+            let fits = |src: &Path| pattern.matches_path_with(src, options);
+            let still_matches = plan
+                .actions
+                .iter()
+                .any(|a| a.src().strip_prefix(repo_root).is_ok_and(fits));
+            !still_matches
+                && stale.iter().any(|e| {
+                    e.kind == EntryKind::Link
+                        && fits(e.src.strip_prefix(recorded_root).unwrap_or(&e.src))
+                })
+        })
+        .map(|src_glob| {
+            format!(
+                "src_glob = {src_glob:?} matches no file, but deployed files came from it. If \
+                 they moved, update the pattern; if they are gone for good, remove that \
+                 [[link]] entry; then run `krypt link` again"
+            )
+        })
 }
 
 /// Open every source `narrowed` is going to copy.
@@ -436,33 +741,28 @@ struct Pruned {
     missing: usize,
 }
 
-/// Forget every manifest entry whose destination `plan` no longer
-/// produces. A destination still holding what krypt last wrote is deleted,
-/// as `unlink` would; one edited since is left on disk. With `dry_run`,
-/// only counts.
+/// Forget every manifest entry [`prunable`] lists. With `delete`, a
+/// destination still holding what krypt last wrote is deleted, as `unlink`
+/// would; one edited since is left on disk. With `dry_run`, only counts.
 fn prune(
     plan: &crate::copy::Plan,
     manifest: &mut Manifest,
+    root: &Path,
+    delete: bool,
     dry_run: bool,
 ) -> Result<Pruned, DeployError> {
-    let planned: HashSet<&Path> = plan.actions.iter().map(Action::dst).collect();
-    let stale: Vec<_> = manifest
-        .entries
-        .values()
-        .filter(|e| !planned.contains(e.dst.as_path()))
-        .map(entry_drift)
-        .collect();
+    let stale: Vec<_> = prunable(plan, manifest, root).map(entry_drift).collect();
 
     let mut pruned = Pruned::default();
     for d in stale {
         match d.status {
-            DriftStatus::Clean => {
+            DriftStatus::Clean if delete => {
                 if !dry_run {
                     fs::remove_file(&d.dst)?;
                 }
                 pruned.removed += 1;
             }
-            DriftStatus::Drifted => pruned.kept += 1,
+            DriftStatus::Clean | DriftStatus::Drifted => pruned.kept += 1,
             DriftStatus::DstMissing => pruned.missing += 1,
         }
         if !dry_run {
@@ -487,8 +787,10 @@ fn same_content(src: &Path, dst: &Path) -> bool {
     }
 }
 
-fn load_config(config_path: &Path) -> Result<(Config, PathBuf), DeployError> {
-    let cfg = crate::include::load_with_includes(config_path).map_err(|e| match e {
+/// The config, the repo root it lies in, and every `include` that matched no
+/// file.
+fn load_config(config_path: &Path) -> Result<(Config, PathBuf, Vec<PathBuf>), DeployError> {
+    let (cfg, unmatched) = load_noting_unmatched(config_path).map_err(|e| match e {
         crate::include::IncludeError::Config(c) => DeployError::Config(c),
         other => DeployError::Include(other.to_string()),
     })?;
@@ -496,7 +798,7 @@ fn load_config(config_path: &Path) -> Result<(Config, PathBuf), DeployError> {
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    Ok((cfg, repo_root))
+    Ok((cfg, repo_root, unmatched))
 }
 
 /// The resolver `link` uses: the host platform unless `platform` overrides
@@ -1162,6 +1464,204 @@ dst = "${{HOME}}/a"
         fs::remove_file(&cfg_path).unwrap();
         assert!(relink(&dopts).is_err());
         intact("no config");
+    }
+
+    /// A repo declaring `[[link]]`s for `names`, deploying into `home`.
+    fn repo_linking(repo: &Path, home: &Path, names: &[&str]) -> PathBuf {
+        fs::create_dir_all(repo).unwrap();
+        let mut cfg = format!("[paths]\nHOME = \"{}\"\n\n", toml_path(home));
+        for name in names {
+            fs::write(repo.join(name), name).unwrap();
+            cfg.push_str(&format!(
+                "[[link]]\nsrc = \"{name}\"\ndst = \"${{HOME}}/{name}\"\n"
+            ));
+        }
+        let cfg_path = repo.join(".krypt.toml");
+        fs::write(&cfg_path, cfg).unwrap();
+        cfg_path
+    }
+
+    /// Host platform: pruning is skipped under a `--platform` override.
+    fn host_opts(cfg: PathBuf, manifest: PathBuf) -> DeployOpts {
+        DeployOpts {
+            platform: None,
+            ..opts(cfg, manifest, false)
+        }
+    }
+
+    #[test]
+    fn a_deploy_from_another_repo_deletes_nothing() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let first = tmp.path().join("first");
+        let manifest_path = tmp.path().join("manifest.json");
+        // A repo used through `--config`, with no `.krypt.toml` of its own.
+        let first_cfg = first.join("other.toml");
+        fs::rename(repo_linking(&first, &home, &["a", "b"]), &first_cfg).unwrap();
+        let other_cfg = repo_linking(&tmp.path().join("other"), &home, &["a", "c"]);
+        let first = host_opts(first_cfg, manifest_path.clone());
+        link(&first).unwrap();
+
+        let other = host_opts(other_cfg, manifest_path.clone());
+        let r = link(&other).unwrap();
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
+        let (u, _) = relink(&other).unwrap();
+        assert_eq!(u.removed, 2, "only what is written again");
+        assert!(home.join("b").exists());
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert!(m.entries.contains_key(&home.join("b")), "still tracked");
+        assert_eq!(m.repo_path, tmp.path().join("first"));
+
+        // What the other repo deployed is not the first one's to remove.
+        let (_, r) = relink(&first).unwrap();
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 0));
+        assert!(home.join("c").exists());
+    }
+
+    #[test]
+    fn a_repo_that_is_gone_deletes_nothing() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let first = tmp.path().join("first");
+        let moved = tmp.path().join("moved");
+        let manifest_path = tmp.path().join("manifest.json");
+        let cfg = repo_linking(&first, &home, &["a", "b"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        fs::rename(&first, &moved).unwrap();
+        let cfg = repo_linking(&moved, &home, &["a"]);
+        // As deployed, but maybe the only copy left: not to be written over.
+        fs::write(moved.join("a"), "new").unwrap();
+        let dopts = host_opts(cfg, manifest_path.clone());
+        let (u, r) = relink(&dopts).unwrap();
+        assert_eq!((u.removed, r.conflicts_skipped), (0, 1));
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
+        assert!(home.join("b").exists());
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"a");
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert!(!m.entries.contains_key(&home.join("b")));
+        assert_eq!(m.repo_path, moved);
+    }
+
+    #[test]
+    fn a_platform_override_leaves_the_recorded_repo() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let first = tmp.path().join("first");
+        let moved = tmp.path().join("moved");
+        let manifest_path = tmp.path().join("manifest.json");
+        let cfg = repo_linking(&first, &home, &["a", "b"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+        fs::rename(&first, &moved).unwrap();
+        let dopts = host_opts(repo_linking(&moved, &home, &["a"]), manifest_path.clone());
+
+        let other = if Platform::current() == Platform::Linux {
+            Platform::Macos
+        } else {
+            Platform::Linux
+        };
+        link(&DeployOpts {
+            platform: Some(other),
+            ..dopts.clone()
+        })
+        .unwrap();
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert_eq!(m.repo_path, first);
+
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 0);
+        assert!(home.join("b").exists());
+    }
+
+    #[test]
+    fn an_unknown_recorded_repo_holds_one_run() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let manifest_path = tmp.path().join("manifest.json");
+        let cfg = repo_linking(&repo, &home, &["a", "b"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+        let mut m = Manifest::load(&manifest_path).unwrap().unwrap();
+        m.repo_path = PathBuf::new();
+        m.save(&manifest_path).unwrap();
+
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        let r = link(&dopts).unwrap();
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert_eq!(m.repo_path, repo);
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 1);
+    }
+
+    #[test]
+    fn update_takes_the_manifest_over_from_another_repo() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let checkout = repo_linking(&tmp.path().join("checkout"), &home, &["a", "b"]);
+        link(&host_opts(checkout, manifest_path.clone())).unwrap();
+
+        let repo = tmp.path().join("configured");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        let r = link_for_update(&dopts, &repo).unwrap();
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert_eq!(m.repo_path, repo);
+        let r = link_for_update(&dopts, &repo).unwrap();
+        assert_eq!(r.pruned_removed, 1, "the hold is for one run");
+    }
+
+    #[test]
+    fn an_include_that_matches_nothing_deletes_nothing() {
+        for include in ["more.toml", "more*.toml"] {
+            let tmp = tempdir().unwrap();
+            let home = tmp.path().join("home");
+            let repo = tmp.path().join("repo");
+            let manifest_path = tmp.path().join("manifest.json");
+            let cfg_path = repo_linking(&repo, &home, &["a"]);
+            let root = fs::read_to_string(&cfg_path).unwrap();
+            fs::write(&cfg_path, format!("include = [\"{include}\"]\n{root}")).unwrap();
+            fs::write(repo.join("b"), "b").unwrap();
+            fs::write(
+                repo.join("more.toml"),
+                "[[link]]\nsrc = \"b\"\ndst = \"${HOME}/b\"\n",
+            )
+            .unwrap();
+            let dopts = host_opts(cfg_path, manifest_path);
+            link(&dopts).unwrap();
+
+            fs::rename(repo.join("more.toml"), repo.join("renamed.toml")).unwrap();
+            let r = link(&dopts).unwrap();
+            assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1), "{include}");
+            assert!(home.join("b").exists(), "{include}");
+        }
+    }
+
+    #[test]
+    fn a_src_glob_left_matching_nothing_deletes_nothing() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let manifest_path = tmp.path().join("manifest.json");
+        fs::create_dir_all(repo.join("conf/sub")).unwrap();
+        fs::write(repo.join("conf/sub/x"), "x").unwrap();
+        let cfg_path = repo.join(".krypt.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                "[paths]\nHOME = \"{}\"\n\n\
+                 [[link]]\nsrc_glob = \"./conf/**/*\"\ndst = \"${{HOME}}/conf\"\n",
+                toml_path(&home)
+            ),
+        )
+        .unwrap();
+        let dopts = host_opts(cfg_path, manifest_path);
+        link(&dopts).unwrap();
+
+        fs::rename(repo.join("conf"), repo.join("renamed")).unwrap();
+        let r = link(&dopts).unwrap();
+        assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
+        assert!(home.join("conf/sub/x").exists());
     }
 
     #[test]

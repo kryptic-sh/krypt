@@ -93,6 +93,12 @@ Notes on that sequence:
   `krypt init` recorded in the tool config. So after `init` they run from
   anywhere; `cd` into another checkout to work on that one instead.
   `krypt update` always uses the recorded repo.
+- **`link` deletes the deployed files the config no longer declares**, unless
+  they were edited. It deletes nothing, and says why, while they came from
+  another repo that is still there (so deploying from another checkout removes
+  none of the first one's files), while an `include` matches no file, or while a
+  `src_glob` they came from matches none. `krypt update` takes over for the
+  recorded repo after one run that deletes nothing.
 - **`krypt setup` only runs the wizard.** It reads `[prompts.*]` sections, asks
   the questions, and writes the answers to the `[[template]]` destinations that
   name those sections. It does not install packages and does not deploy — run
