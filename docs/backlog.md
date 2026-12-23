@@ -179,6 +179,20 @@ on `PATH` (following a scoop shim), or document it. HTTPS clones are unaffected.
 - A file reached through a link is recognised as a checkout's only when it lies
   at the recorded `src` there, so a checkout laid out differently is not.
 
+### A deploy that cannot save its records leaves them stale
+
+When a write fails and the manifest cannot be saved either, on a full disk say,
+or when krypt is killed mid-deploy, what was written is not recorded. The old
+records then vouch for files that have changed since, and `adopt` can copy one
+of them over an uncommitted source.
+
+### A `relink` that fails while writing leaves files missing
+
+`relink` removes what it is about to write again. A write that fails, through a
+link into a deleted directory say, stops before the rest is written back, and
+`link` then stops at the same place each time: the files from there on stay
+missing until the cause is fixed.
+
 ### `setup`'s `env` writer does not escape answers
 
 `write_env` quotes only an answer with whitespace and escapes nothing, so `"`,

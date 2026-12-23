@@ -508,9 +508,16 @@ fn copy_atomic(src: &Path, dst: &Path) -> Result<(), ExecError> {
     // fail-fast with EEXIST on systems where copy is strict.
     let _ = fs::remove_file(&tmp);
 
+    // What a failure leaves of the temporary file only takes space, which a
+    // full disk has none of.
+    let discard = |e: std::io::Error| {
+        let _ = fs::remove_file(&tmp);
+        mk_err(e)
+    };
+
     // fs::copy preserves mode on Unix; on Windows there's no concept to
     // preserve for our purposes.
-    fs::copy(src, &tmp).map_err(mk_err)?;
+    fs::copy(src, &tmp).map_err(discard)?;
 
     // Preserve mtime. Read from source metadata; ignore failures for
     // platforms where it isn't supported.
@@ -525,7 +532,7 @@ fn copy_atomic(src: &Path, dst: &Path) -> Result<(), ExecError> {
         let _: SystemTime = SystemTime::now(); // keep `SystemTime` import live
     }
 
-    fs::rename(&tmp, dst).map_err(mk_err)?;
+    fs::rename(&tmp, dst).map_err(discard)?;
     Ok(())
 }
 
@@ -556,6 +563,27 @@ fn tmp_sibling(dst: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_copy_leaves_no_temporary_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::write(&src, "content").unwrap();
+        // A file cannot be renamed over a directory.
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(dst.join("kept")).unwrap();
+        let plan = Plan {
+            actions: vec![Action::Copy {
+                src,
+                dst,
+                kind: EntryKind::Link,
+            }],
+        };
+
+        assert!(execute(&plan, ExecOpts::default()).is_err());
+
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn glob_prefix_strips_at_first_wildcard() {

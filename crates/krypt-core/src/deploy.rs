@@ -176,6 +176,11 @@ pub struct UnlinkReport {
 
 /// Deploy every entry in the config. Idempotent — re-runs over a clean
 /// state make no changes.
+///
+/// A write that fails stops the deploy: what was written before it is
+/// recorded, nothing is pruned, and a manifest that records files goes on
+/// naming the repo it named. A file that cannot be pruned stops it too, after
+/// the records are saved.
 pub fn link(opts: &DeployOpts) -> Result<LinkReport, DeployError> {
     deploy(opts, prepare(opts, None)?)
 }
@@ -277,6 +282,37 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
         keep_path,
         not_ours,
     } = prepared;
+    let (narrowed, idempotent, templates_kept) =
+        narrow_conflicts(&raw_plan, &manifest, &not_ours, opts.force);
+
+    let exec = ExecOpts {
+        dry_run: opts.dry_run,
+        // narrow_conflicts already promoted everything we want to
+        // overwrite into Copy; anything still Conflict here is a
+        // real, unresolved conflict — leave it skipped.
+        overwrite_conflicts: false,
+    };
+    // One action at a time, so that what was written before a failure is
+    // known, and recorded.
+    let mut written = Vec::new();
+    let mut failed = None;
+    for action in &narrowed.actions {
+        let one = Plan {
+            actions: vec![action.clone()],
+        };
+        match execute_plan(&one, exec) {
+            Ok(report) => written.extend(report.written),
+            Err(e) => {
+                failed = Some(DeployError::from(e));
+                break;
+            }
+        }
+    }
+
+    // Stopped halfway, the manifest goes on naming the repo it names: the
+    // files not reached are still from there. With none on record there are
+    // none, and what was written is this repo's.
+    let keep_path = keep_path || (failed.is_some() && !manifest.entries.is_empty());
     // Taking the manifest over, what it cannot go by is dropped: the new path
     // would vouch for it.
     let taking_over = !keep_path && !deployed_from(&manifest, &recorded_root);
@@ -285,20 +321,6 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
     }
     // A relative source is read against the recorded repo.
     let absolute_src = !deployed_from(&manifest, &recorded_root);
-
-    let (narrowed, idempotent, templates_kept) =
-        narrow_conflicts(&raw_plan, &manifest, &not_ours, opts.force);
-
-    let report = execute_plan(
-        &narrowed,
-        ExecOpts {
-            dry_run: opts.dry_run,
-            // narrow_conflicts already promoted everything we want to
-            // overwrite into Copy; anything still Conflict here is a
-            // real, unresolved conflict — leave it skipped.
-            overwrite_conflicts: false,
-        },
-    )?;
 
     let mut conflicts_skipped = 0usize;
     for a in &narrowed.actions {
@@ -322,17 +344,23 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
     }
 
     let mut pruned = Pruned::default();
-    if opts.platform.is_none_or(|p| p == Platform::current()) {
+    // Nothing is pruned on a run that stopped halfway.
+    if failed.is_none() && opts.platform.is_none_or(|p| p == Platform::current()) {
         if pruning == Pruning::Hold {
             pruned.kept = prunable(&raw_plan, &manifest, &recorded_root).count();
         } else {
-            pruned = prune(
+            let delete = pruning == Pruning::Delete;
+            match prune(
                 &raw_plan,
                 &mut manifest,
                 &recorded_root,
-                pruning == Pruning::Delete,
+                delete,
                 opts.dry_run,
-            )?;
+            ) {
+                Ok(done) => pruned = done,
+                // What was written is still to be recorded.
+                Err(e) => failed = Some(e),
+            }
         }
     }
 
@@ -343,7 +371,7 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                 manifest.forget(dst);
             }
         }
-        for w in &report.written {
+        for w in &written {
             if let (Some(hash_src), Some(hash_dst)) = (&w.hash_src, &w.hash_dst) {
                 let src_rel = w
                     .src
@@ -377,11 +405,21 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                 manifest.record(entry);
             }
         }
-        manifest.save(&opts.manifest_path)?;
+        match manifest.save(&opts.manifest_path) {
+            Ok(()) => {}
+            // The first error is the one to return; say this one too.
+            Err(e) if failed.is_some() => {
+                tracing::warn!("what was written could not be recorded: {e}");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(e) = failed {
+        return Err(e);
     }
 
     Ok(LinkReport {
-        written: report.written.len(),
+        written: written.len(),
         conflicts_skipped,
         idempotent_rewrites: idempotent,
         templates_kept,
@@ -2729,6 +2767,107 @@ dst = "${{HOME}}/a"
         .unwrap();
         assert_eq!(report.adopted.len(), 1);
         assert_eq!(fs::read(&private).unwrap(), b"edited");
+    }
+
+    /// The old record would vouch for what the run had already written over,
+    /// and `adopt` would copy that over the source.
+    #[test]
+    fn a_deploy_that_fails_halfway_records_what_it_wrote() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let clone = tmp.path().join("clone");
+        let dopts = host_opts(
+            repo_linking(&repo, &home, &["a", "b"]),
+            manifest_path.clone(),
+        );
+        link(&dopts).unwrap();
+        let cfg = repo_linking(&clone, &home, &["a", "b"]);
+        fs::write(clone.join("a"), "theirs").unwrap();
+        fs::remove_file(clone.join("b")).unwrap();
+
+        let adopted = || {
+            let report = adopt_edits(&AdoptEditsOpts {
+                manifest_path: manifest_path.clone(),
+                repo_path: repo.clone(),
+                only: Vec::new(),
+                dry_run: false,
+            });
+            report.unwrap().adopted.len()
+        };
+        fs::write(home.join("a"), "edited").unwrap();
+        assert_eq!(adopted(), 1);
+
+        assert!(link(&host_opts(cfg, manifest_path.clone())).is_err());
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"theirs");
+        assert_eq!(adopted(), 0);
+        assert_eq!(fs::read(repo.join("a")).unwrap(), b"edited");
+        let recorded = Manifest::load(&manifest_path).unwrap().unwrap().repo_path;
+        assert!(same_dir(&recorded, &repo));
+    }
+
+    /// `unlink` leaves the manifest naming its repo, with nothing on record: a
+    /// first deploy from another that stops halfway must not leave that name
+    /// over its own files, and so be held from then on.
+    #[test]
+    fn a_first_deploy_that_fails_halfway_records_its_own_repo() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let other = tmp.path().join("other");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        unlink(&dopts).unwrap();
+
+        let cfg = repo_linking(&other, &home, &["a", "b"]);
+        let dopts = host_opts(cfg, manifest_path.clone());
+        fs::remove_file(other.join("b")).unwrap();
+        assert!(link(&dopts).is_err());
+
+        let recorded = Manifest::load(&manifest_path).unwrap().unwrap().repo_path;
+        assert!(same_dir(&recorded, &other));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_prune_that_fails_keeps_the_records_of_what_was_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("d")).unwrap();
+        let cfg = repo_linking(&repo, &home, &["a", "d/b"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        fs::write(repo.join("a"), "newer").unwrap();
+        let locked = home.join("d");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root removes files whatever the mode says, and nothing fails then.
+        if fs::write(locked.join("probe"), "").is_ok() {
+            // Written to the stream itself, which the test harness does not
+            // capture as it does `eprintln!`.
+            std::io::Write::write_all(
+                &mut std::io::stderr(),
+                b"skipped a_prune_that_fails_keeps_the_records_of_what_was_written: this user \
+                  writes to a read-only directory, as root does, so no prune can fail\n",
+            )
+            .unwrap();
+            return;
+        }
+        let result = link(&dopts);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+
+        let manifest = Manifest::load(&manifest_path).unwrap().unwrap();
+        let written = &manifest.entries[&home.join("a")];
+        assert_eq!(written.hash_dst, hash_file(&home.join("a")).unwrap());
     }
 
     #[test]
