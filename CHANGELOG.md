@@ -70,6 +70,11 @@ patch bumps.
   holds what this repo deployed or already has the new content, or with
   `--force`. A file deployed from another checkout that has since lost its
   source is neither written over nor pruned.
+- **`krypt init --force` no longer deletes the old repo.** It removed the
+  directory before cloning, so being offline or a mistyped URL lost it, with
+  every unpushed commit and uncommitted or untracked file. It now clones first,
+  then moves the old directory aside to `<repo>.old` (`.old.1` and so on) and
+  says where it is; delete it yourself. A failed clone changes nothing.
 
 ## [0.8.0] - 2026-12-23
 

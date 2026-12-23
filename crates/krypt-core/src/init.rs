@@ -35,7 +35,7 @@ pub enum InitError {
     MissingUrl,
 
     /// Repo path already exists (non-empty) and `--force` was not set.
-    #[error("repo path already exists: {path:?} (use --force to overwrite)")]
+    #[error("repo path already exists: {path:?} (--force moves it aside and starts a new one)")]
     RepoExists {
         /// The conflicting path.
         path: PathBuf,
@@ -95,7 +95,8 @@ pub struct InitOpts {
     pub tool_config_path: PathBuf,
     /// Create an empty stub instead of cloning.
     pub bare: bool,
-    /// Wipe an existing repo path before proceeding.
+    /// Replace an existing repo path. The old directory is moved aside, to a
+    /// name starting `<repo>.old`, and never deleted.
     pub force: bool,
 }
 
@@ -116,12 +117,19 @@ pub fn init(opts: &InitOpts) -> Result<InitReport, InitError> {
         return Err(InitError::MissingUrl);
     }
 
-    prepare_repo_path(&opts.repo_path, opts.force)?;
-
-    if opts.bare {
-        init_bare(&opts.repo_path)?;
+    let occupied = opts
+        .repo_path
+        .read_dir()
+        .is_ok_and(|mut entries| entries.next().is_some());
+    if !occupied {
+        create_parent(&opts.repo_path)?;
+        populate(opts, &opts.repo_path)?;
+    } else if opts.force {
+        replace(opts)?;
     } else {
-        gix_clone(opts.url.as_deref().unwrap(), &opts.repo_path)?;
+        return Err(InitError::RepoExists {
+            path: opts.repo_path.clone(),
+        });
     }
 
     let cfg = ToolConfig {
@@ -140,32 +148,90 @@ pub fn init(opts: &InitOpts) -> Result<InitReport, InitError> {
 
 // ─── Internals ───────────────────────────────────────────────────────────────
 
-fn prepare_repo_path(path: &Path, force: bool) -> Result<(), InitError> {
-    if path.exists() {
-        let non_empty = path
-            .read_dir()
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
-        if non_empty {
-            if force {
-                fs::remove_dir_all(path)?;
-            } else {
-                return Err(InitError::RepoExists {
-                    path: path.to_path_buf(),
-                });
-            }
-        }
+/// Make the parent of `path`, which `gix::prepare_clone` requires. With the
+/// default repo path (e.g. `$XDG_CONFIG_HOME/krypt/repo`) the parent often
+/// does not exist on first run, and gix surfaces that as a cryptic "Could not
+/// open data at <dest>" error.
+fn create_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => fs::create_dir_all(parent),
+        _ => Ok(()),
     }
-    // gix::prepare_clone requires the parent directory of the dest to exist.
-    // With the default repo path (e.g. `$XDG_CONFIG_HOME/krypt/repo`) the
-    // parent (`$XDG_CONFIG_HOME/krypt/`) often does not exist on first run —
-    // gix surfaces that as a cryptic "Could not open data at <dest>" error.
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
+}
+
+/// Clone, or write the stub, into `dest`.
+fn populate(opts: &InitOpts, dest: &Path) -> Result<(), InitError> {
+    if opts.bare {
+        init_bare(dest)
+    } else {
+        gix_clone(opts.url.as_deref().unwrap(), dest)
     }
+}
+
+/// Build the new repo beside the old one, and swap them only once it is there.
+/// The old one is kept: it may hold the only copy of commits and files.
+fn replace(opts: &InitOpts) -> Result<(), InitError> {
+    let path = std::path::absolute(&opts.repo_path)?;
+    let staging = unused_sibling(&path, "new")?;
+    if let Err(e) = populate(opts, &staging) {
+        // Nothing was there before this call, so all of it is ours.
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    let old = unused_sibling(&path, "old")?;
+    let failed = |what: String, e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
+    fs::rename(&path, &old).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging);
+        failed(
+            format!("moving {} aside (nothing was changed)", path.display()),
+            e,
+        )
+    })?;
+    if let Err(e) = fs::rename(&staging, &path) {
+        fs::rename(&old, &path).map_err(|back| {
+            failed(
+                format!("restoring {} from {}", path.display(), old.display()),
+                back,
+            )
+        })?;
+        let _ = fs::remove_dir_all(&staging);
+        let what = format!(
+            "moving the new repo to {} (nothing was changed)",
+            path.display()
+        );
+        return Err(failed(what, e).into());
+    }
+    tracing::warn!(
+        "the previous {} is now at {}; delete it once you need nothing from it",
+        path.display(),
+        old.display()
+    );
     Ok(())
+}
+
+/// The first of `<path>.<suffix>`, `<path>.<suffix>.1`, … that names nothing.
+fn unused_sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} has no directory name; pass the repo's full path",
+                path.display()
+            ),
+        ));
+    };
+    let mut candidate = name.to_os_string();
+    candidate.push(format!(".{suffix}"));
+    let mut sibling = path.with_file_name(&candidate);
+    let mut n = 0u32;
+    while sibling.symlink_metadata().is_ok() {
+        n += 1;
+        let mut numbered = candidate.clone();
+        numbered.push(format!(".{n}"));
+        sibling = path.with_file_name(numbered);
+    }
+    Ok(sibling)
 }
 
 /// Clone `url` into `dest` using gix's blocking HTTP/rustls transport.
@@ -300,6 +366,32 @@ mod tests {
 
         assert!(!repo_path.join("old_file").exists());
         assert!(repo_path.join(".krypt.toml").exists());
+        let kept = repo_dir.path().join("repo.old").join("old_file");
+        assert_eq!(fs::read(kept).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_failed_forced_clone_leaves_the_old_repo() {
+        let repo_dir = tempdir().unwrap();
+        let cfg_dir = tempdir().unwrap();
+        let repo_path = repo_dir.path().join("repo");
+        fs::create_dir_all(&repo_path).unwrap();
+        fs::write(repo_path.join("unpushed"), b"only copy").unwrap();
+
+        init(&InitOpts {
+            url: Some(format!(
+                "file://{}",
+                repo_dir.path().join("nowhere").display()
+            )),
+            repo_path: repo_path.clone(),
+            tool_config_path: tool_config_path(&cfg_dir),
+            bare: false,
+            force: true,
+        })
+        .unwrap_err();
+
+        assert_eq!(fs::read(repo_path.join("unpushed")).unwrap(), b"only copy");
+        assert_eq!(repo_dir.path().read_dir().unwrap().count(), 1);
     }
 
     /// Clone from a local file-path URL using gix.

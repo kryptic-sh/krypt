@@ -271,7 +271,8 @@ struct InitArgs {
     #[arg(long, conflicts_with = "url", conflicts_with = "from")]
     bare: bool,
 
-    /// Wipe the repo path if it already exists.
+    /// Replace the repo path if it already exists. The old directory is moved
+    /// aside, to a name starting `<repo>.old`, and never deleted.
     #[arg(long)]
     force: bool,
 
@@ -847,7 +848,8 @@ fn cmd_init(args: InitArgs) -> Result<ExitCode> {
         }
         Err(InitError::RepoExists { path }) => {
             eprintln!(
-                "error: {} already exists (use --force to overwrite)",
+                "error: {} already exists; nothing was changed (--force moves it aside and \
+                 starts a new one)",
                 path.display()
             );
             Ok(ExitCode::from(1))
