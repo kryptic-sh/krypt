@@ -6,8 +6,11 @@
 //!
 //! - **`gitconfig`** — merges key=value pairs into a git-style ini file.
 //! - **`hypr_vars`** — patches `$VAR = value` lines in a Hyprland config.
-//! - **`env`** — writes `export K=V` lines to a shell env file.
+//! - **`env`** — sets `export K=V` lines in a shell env file.
 //! - **`generic_template`** — substitutes `{{key}}` placeholders in a template.
+//!
+//! A writer that changes an existing file first copies it to `<dst>.krypt-bak`
+//! (then `.krypt-bak.1`, …), and keeps the file's mode.
 //!
 //! # Default resolution order (first hit wins)
 //!
@@ -28,12 +31,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::config::{Config, PromptField, PromptSection};
+use crate::init::unused_sibling;
 use crate::paths::Resolver;
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
@@ -370,103 +375,169 @@ fn resolve_default(
 
 // ─── Writers ──────────────────────────────────────────────────────────────────
 
-/// Write a value atomically: write to `<dst>.krypt-tmp-<pid>`, then rename.
+/// Write `content` to `dst` atomically: to `<dst>.krypt-tmp-<pid>`, then
+/// rename. An existing `dst` keeps its mode, and is copied aside first when its
+/// content changes, since it may hold the only copy of edits made here.
 fn atomic_write(dst: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
+    let permissions = match fs::metadata(dst) {
+        Ok(meta) => {
+            let old = fs::read(dst)?;
+            if old == content.as_bytes() {
+                return Ok(());
+            }
+            let backup = unused_sibling(dst, "krypt-bak")?;
+            write_new(&backup, &old, Some(meta.permissions()))?;
+            tracing::info!(
+                "saved the previous {} as {}",
+                dst.display(),
+                backup.display()
+            );
+            Some(meta.permissions())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let mut tmp_name = dst.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".krypt-tmp-{}", std::process::id()));
     let tmp = dst.with_file_name(tmp_name);
     let _ = fs::remove_file(&tmp);
-    fs::write(&tmp, content.as_bytes())?;
+    write_new(&tmp, content.as_bytes(), permissions)?;
     fs::rename(&tmp, dst)?;
     Ok(())
+}
+
+/// Create `path`, which must not exist, holding `content`. `permissions` are
+/// set before the content is written, so a private file is never readable.
+fn write_new(path: &Path, content: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.write_all(content)
+}
+
+/// The lines of `dst`, each with its ending, and the ending new ones get. A
+/// file that does not exist has none.
+fn read_lines(dst: &Path) -> io::Result<(Vec<String>, &'static str)> {
+    let content = match fs::read_to_string(dst) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let eol = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines = content.split_inclusive('\n').map(str::to_owned).collect();
+    Ok((lines, eol))
+}
+
+/// Insert `line` at `at`, ending the line before it if the file did not.
+fn insert_line(lines: &mut Vec<String>, at: usize, line: String, eol: &str) {
+    if let Some(before) = at.checked_sub(1).and_then(|i| lines.get_mut(i))
+        && !before.ends_with('\n')
+    {
+        before.push_str(eol);
+    }
+    lines.insert(at, line);
+}
+
+/// The leading whitespace of `line`.
+fn indent_of(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
 }
 
 // ── gitconfig writer ──────────────────────────────────────────────────────────
 
 /// Merge `values` into a git-style ini file at `dst`.
 ///
-/// Keys are dot-separated: `user.name` → `[user]` section, key `name`.
-/// Existing sections/keys not in `values` are preserved. Keys with empty
-/// string values are skipped entirely.
+/// Keys are dot-separated: `user.name` → `[user]` section, key `name`. Only the
+/// lines of the keys in `values` change: comments, blank lines, keys with no
+/// value and everything else stay. Keys with empty string values are skipped.
 fn write_gitconfig(values: &BTreeMap<String, String>, dst: &Path) -> io::Result<()> {
-    // Parse existing file.
-    let existing = if dst.exists() {
-        fs::read_to_string(dst)?
-    } else {
-        String::new()
-    };
+    let (mut lines, eol) = read_lines(dst)?;
 
-    // Build a mutable representation: Vec<(section, Vec<(key, value)>)>
-    // preserving order from the file, then we'll overwrite / append.
-    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
-
-    let mut current_section: Option<String> = None;
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let sec = trimmed[1..trimmed.len() - 1].trim().to_owned();
-            current_section = Some(sec.clone());
-            sections.push((sec, Vec::new()));
-        } else if let Some(ref sec) = current_section
-            && let Some(pos) = trimmed.find('=')
-        {
-            let k = trimmed[..pos].trim().to_owned();
-            let v = trimmed[pos + 1..].trim().to_owned();
-            if let Some(entry) = sections.iter_mut().find(|(s, _)| s == sec) {
-                entry.1.push((k, v));
-            }
-        }
-    }
-
-    // Apply our values: group by section prefix.
-    let mut by_section: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (dotkey, val) in values {
         if val.is_empty() {
             continue;
         }
-        let (sec, key) = if let Some(pos) = dotkey.find('.') {
-            (dotkey[..pos].to_owned(), dotkey[pos + 1..].to_owned())
-        } else {
-            ("core".to_owned(), dotkey.clone())
-        };
-        by_section.entry(sec).or_default().insert(key, val.clone());
-    }
-
-    // Overwrite existing keys and add new ones within existing sections.
-    for (sec, kv_map) in &by_section {
-        if let Some(section) = sections.iter_mut().find(|(s, _)| s == sec) {
-            for (k, v) in kv_map {
-                if let Some(pair) = section.1.iter_mut().find(|(sk, _)| sk == k) {
-                    pair.1 = v.clone();
-                } else {
-                    section.1.push((k.clone(), v.clone()));
+        let (section, key) = dotkey.split_once('.').unwrap_or(("core", dotkey.as_str()));
+        match find_git_key(&lines, section, key) {
+            (Some(range), _) => {
+                let line = &lines[range.start];
+                // An unchanged value keeps its line, inline comment and all.
+                if line.split_once('=').is_some_and(|(_, v)| v.trim() == val) {
+                    continue;
                 }
+                let replaced = format!("{}{key} = {val}{eol}", indent_of(line));
+                lines.splice(range, [replaced]);
             }
-        } else {
-            // New section.
-            sections.push((
-                sec.clone(),
-                kv_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            ));
+            (None, Some(at)) => {
+                insert_line(&mut lines, at, format!("  {key} = {val}{eol}"), eol);
+            }
+            (None, None) => {
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    let at = lines.len();
+                    insert_line(&mut lines, at, eol.to_owned(), eol);
+                }
+                lines.push(format!("[{section}]{eol}"));
+                lines.push(format!("  {key} = {val}{eol}"));
+            }
         }
     }
 
-    // Render.
-    let mut out = String::new();
-    for (i, (sec, pairs)) in sections.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        out.push_str(&format!("[{sec}]\n"));
-        for (k, v) in pairs {
-            out.push_str(&format!("  {k} = {v}\n"));
-        }
-    }
+    atomic_write(dst, &lines.concat())
+}
 
-    atomic_write(dst, &out)
+/// The lines setting `key` of `section` last, which is the value git uses, and
+/// where a new key of that section goes.
+fn find_git_key(
+    lines: &[String],
+    section: &str,
+    key: &str,
+) -> (Option<Range<usize>>, Option<usize>) {
+    // A value ending in an odd number of `\` goes on to the next line.
+    let continues = |line: &str| {
+        let line = line.trim_end();
+        (line.len() - line.trim_end_matches('\\').len()) % 2 == 1
+    };
+    let (mut found, mut end) = (None, None);
+    let mut in_section = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim();
+        let header = line
+            .strip_prefix('[')
+            .and_then(|l| l.split_once(']'))
+            .map(|(name, _)| name.trim());
+        let comment = line.starts_with(['#', ';']);
+        let mut next = i + 1;
+        if header.is_none() && !comment {
+            while next < lines.len() && continues(&lines[next - 1]) {
+                next += 1;
+            }
+        }
+        if let Some(name) = header {
+            in_section = name == section;
+            if in_section {
+                end = Some(next);
+            }
+        } else if in_section && !comment && !line.is_empty() {
+            end = Some(next);
+            if line.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
+                found = Some(i..next);
+            }
+        }
+        i = next;
+    }
+    (found, end)
 }
 
 // ── hypr_vars writer ──────────────────────────────────────────────────────────
@@ -512,22 +583,36 @@ fn write_hypr_vars(values: &BTreeMap<String, String>, dst: &Path) -> io::Result<
 
 // ── env writer ────────────────────────────────────────────────────────────────
 
-/// Write `export KEY=value` lines to `dst`. Skips empty values. Quotes values
-/// with embedded whitespace.
+/// Set `export KEY=value` lines in `dst`, keeping every other line. A value
+/// with whitespace is quoted and any other is written as given, so `$HOME/bin`
+/// expands when the file is sourced. An empty value removes the key's line.
 fn write_env(values: &BTreeMap<String, String>, dst: &Path) -> io::Result<()> {
-    let mut out = String::new();
+    let (mut lines, eol) = read_lines(dst)?;
     for (key, val) in values {
+        let prefix = format!("export {key}=");
         if val.is_empty() {
+            lines.retain(|l| !l.trim_start().starts_with(&prefix));
             continue;
         }
-        let quoted = if val.chars().any(|c| c.is_whitespace()) {
+        let quoted = if val.chars().any(char::is_whitespace) {
             format!("\"{val}\"")
         } else {
             val.clone()
         };
-        out.push_str(&format!("export {key}={quoted}\n"));
+        let export = format!("{prefix}{quoted}");
+        match lines
+            .iter()
+            .rposition(|l| l.trim_start().starts_with(&prefix))
+        {
+            Some(i) if lines[i].trim() == export => {}
+            Some(i) => lines[i] = format!("{}{export}{eol}", indent_of(&lines[i])),
+            None => {
+                let at = lines.len();
+                insert_line(&mut lines, at, format!("{export}{eol}"), eol);
+            }
+        }
     }
-    atomic_write(dst, &out)
+    atomic_write(dst, &lines.concat())
 }
 
 // ── generic_template writer ───────────────────────────────────────────────────
@@ -793,7 +878,7 @@ pub fn setup_with_destinations_and_srcs(
         let (collected, skipped) = run_section(section, prompter, git, dst, opts.yes)?;
 
         report.fields_collected += collected.len();
-        report.skipped_by_requires.extend(skipped);
+        report.skipped_by_requires.extend(skipped.iter().cloned());
 
         let dst_path = match dst {
             Some(p) => p,
@@ -813,7 +898,12 @@ pub fn setup_with_destinations_and_srcs(
                 report.files_written.push(dst_path.to_path_buf());
             }
             "env" => {
-                write_env(&collected, dst_path)?;
+                // A question `requires` skipped has no answer: its line goes too.
+                let mut answers = collected;
+                for key in skipped {
+                    answers.entry(key).or_default();
+                }
+                write_env(&answers, dst_path)?;
                 report.files_written.push(dst_path.to_path_buf());
             }
             "generic_template" => {
@@ -1342,5 +1432,115 @@ platform = ["macos", "windows"]
         let content = fs::read_to_string(&dst).unwrap();
         assert!(content.contains("name = Alice"));
         assert!(content.contains("email = alice@example.com"));
+    }
+
+    #[test]
+    fn gitconfig_writer_keeps_the_lines_it_does_not_set() {
+        let dir = tempdir().unwrap();
+        let dst = dir.path().join(".gitconfig");
+        fs::write(
+            &dst,
+            "# mine\n\n[user]\n\tname = Old\n\n[core]\n\tbare\n# note\n",
+        )
+        .unwrap();
+        let values = BTreeMap::from([
+            ("user.name".to_owned(), "New".to_owned()),
+            ("core.editor".to_owned(), "vim".to_owned()),
+        ]);
+
+        write_gitconfig(&values, &dst).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&dst).unwrap(),
+            "# mine\n\n[user]\n\tname = New\n\n[core]\n\tbare\n  editor = vim\n# note\n"
+        );
+    }
+
+    #[test]
+    fn env_writer_keeps_other_lines_and_drops_cleared_answers() {
+        let dir = tempdir().unwrap();
+        let dst = dir.path().join("env");
+        fs::write(&dst, "# mine\nexport FOO=old\nalias l=ls\nexport GONE=x\n").unwrap();
+        let values = BTreeMap::from([
+            ("FOO".to_owned(), "$HOME/bin".to_owned()),
+            ("GONE".to_owned(), String::new()),
+            ("NEW".to_owned(), "a b".to_owned()),
+        ]);
+
+        write_env(&values, &dst).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&dst).unwrap(),
+            "# mine\nexport FOO=$HOME/bin\nalias l=ls\nexport NEW=\"a b\"\n"
+        );
+    }
+
+    #[test]
+    fn env_writer_drops_the_line_of_a_skipped_question() {
+        let dir = tempdir().unwrap();
+        let dst = dir.path().join("env");
+        fs::write(&dst, "export SIGN=old\n").unwrap();
+        let gate = PromptField {
+            optional: true,
+            ..make_field("KEY", "Key")
+        };
+        let gated = PromptField {
+            requires: Some("KEY".to_owned()),
+            ..make_field("SIGN", "Sign?")
+        };
+        let opts = SetupOpts {
+            sections: Vec::new(),
+            yes: false,
+            prompt_sections: BTreeMap::from([(
+                "env".to_owned(),
+                make_section(vec![gate, gated], "env"),
+            )]),
+        };
+        let dsts = BTreeMap::from([("env".to_owned(), dst.clone())]);
+        let mut p = ScriptedPrompter::new(&[""], &[]);
+
+        setup_with_destinations_and_srcs(
+            &opts,
+            &dsts,
+            &BTreeMap::new(),
+            &mut p,
+            &FakeGitConfig(BTreeMap::new()),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "");
+    }
+
+    #[test]
+    fn a_writer_keeps_every_version_it_replaces() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("template");
+        let dst = dir.path().join("out");
+        fs::write(&src, "v = {{v}}\n").unwrap();
+        fs::write(&dst, "edited here\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let values = |v: &str| BTreeMap::from([("v".to_owned(), v.to_owned())]);
+
+        write_generic_template(&values("1"), &src, &dst).unwrap();
+        write_generic_template(&values("2"), &src, &dst).unwrap();
+        write_generic_template(&values("2"), &src, &dst).unwrap();
+
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("out"), "v = 2\n");
+        assert_eq!(read("out.krypt-bak"), "edited here\n");
+        assert_eq!(read("out.krypt-bak.1"), "v = 1\n");
+        assert!(!dir.path().join("out.krypt-bak.2").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in ["out", "out.krypt-bak"] {
+                let meta = fs::metadata(dir.path().join(name)).unwrap();
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
+            }
+        }
     }
 }

@@ -85,6 +85,13 @@ patch bumps.
   directory that the checkout could not write past, which it used to report as
   updated, and a tracked directory that a new commit turns into a file is
   replaced.
+- **`krypt setup` no longer drops what only this machine has.** The `gitconfig`
+  writer keeps comments, blank lines and keys with no value, and the `env`
+  writer keeps every line but the `export` lines it sets, or removes for a
+  question you leave empty or that `requires` skips. Every writer,
+  `generic_template` included, copies a file whose content it changes to
+  `<file>.krypt-bak` (`.krypt-bak.1` and so on, never over an earlier one) and
+  keeps the file's mode.
 
 ## [0.8.0] - 2026-12-23
 

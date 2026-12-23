@@ -211,7 +211,7 @@ fn replace(opts: &InitOpts) -> Result<(), InitError> {
 }
 
 /// The first of `<path>.<suffix>`, `<path>.<suffix>.1`, … that names nothing.
-fn unused_sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+pub(crate) fn unused_sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
     let Some(name) = path.file_name() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

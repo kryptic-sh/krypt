@@ -102,7 +102,8 @@ Notes on that sequence:
 - **`krypt setup` only runs the wizard.** It reads `[prompts.*]` sections, asks
   the questions, and writes the answers to the `[[template]]` destinations that
   name those sections. It does not install packages and does not deploy — run
-  `krypt deps` and `krypt link` yourself.
+  `krypt deps` and `krypt link` yourself. A file whose content it changes is
+  first copied to `<file>.krypt-bak`.
 - `krypt init` clones over HTTPS only; SSH remotes are not supported
   (`krypt init --help`).
 
