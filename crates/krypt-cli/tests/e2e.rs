@@ -312,6 +312,61 @@ fn test_unlink() {
     assert!(!dst.exists(), "file should be gone after unlink");
 }
 
+/// A config that deploys `.bashrc` from a file of the same name, so that the
+/// repo is laid out like the home directory.
+fn like_home(env: &Env) -> String {
+    let home_str = toml_path(env.home.path());
+    format!("[[link]]\nsrc = \".bashrc\"\ndst = \"{home_str}/.bashrc\"\n")
+}
+
+/// `unlink` reads no config: run from home, the current directory must not pass
+/// for a repo whose sources are the deployed files.
+#[test]
+fn unlink_from_home_removes_a_repo_laid_out_like_home() {
+    let env = Env::new();
+    setup_linked(&env, &like_home(&env), &[(".bashrc", b"one\n")]);
+
+    cmd(&env)
+        .current_dir(env.home.path())
+        .args([
+            "unlink",
+            "--manifest",
+            &manifest_path(&env).to_string_lossy(),
+        ])
+        .assert()
+        .success();
+
+    assert!(!env.path(".bashrc").exists());
+}
+
+/// krypt 0.8.0 recorded a run from inside the repo as an empty path, which is
+/// no repo at all, and not the directory `link` is run from.
+#[test]
+fn link_with_an_empty_recorded_repo_updates_from_home() {
+    let env = Env::new();
+    setup_linked(&env, &like_home(&env), &[(".bashrc", b"one\n")]);
+    let manifest = fs::read_to_string(manifest_path(&env)).expect("read manifest");
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).expect("parse manifest");
+    manifest["repo_path"] = "".into();
+    fs::write(manifest_path(&env), manifest.to_string()).expect("write manifest");
+    let rp = repo_path(&env);
+    fs::write(rp.join(".bashrc"), "two\n").expect("edit source");
+
+    cmd(&env)
+        .current_dir(env.home.path())
+        .args([
+            "link",
+            "--config",
+            &rp.join(".krypt.toml").to_string_lossy(),
+            "--manifest",
+            &manifest_path(&env).to_string_lossy(),
+        ])
+        .assert()
+        .success();
+
+    assert_eq!(fs::read(env.path(".bashrc")).expect("read"), b"two\n");
+}
+
 /// `krypt relink` — after link, relink exits 0 and dest still present.
 #[test]
 fn test_relink() {

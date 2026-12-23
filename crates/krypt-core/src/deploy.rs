@@ -105,7 +105,7 @@ pub enum DeployError {
 pub struct DeployOpts {
     /// Absolute path to the `.krypt.toml` file driving the deploy. The
     /// directory it lives in is treated as `repo_root` for source-path
-    /// resolution.
+    /// resolution. [`unlink`] does not read it.
     pub config_path: PathBuf,
     /// Where to read + persist the deployment manifest. Defaults to
     /// `${XDG_STATE}/krypt/manifest.json`; tests pass an explicit path.
@@ -279,12 +279,12 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
     } = prepared;
     // Taking the manifest over, what it cannot go by is dropped: the new path
     // would vouch for it.
-    let taking_over = !keep_path && !same_dir(&manifest.repo_path, &recorded_root);
+    let taking_over = !keep_path && !deployed_from(&manifest, &recorded_root);
     if !keep_path {
         manifest.repo_path.clone_from(&recorded_root);
     }
     // A relative source is read against the recorded repo.
-    let absolute_src = !same_dir(&manifest.repo_path, &recorded_root);
+    let absolute_src = !deployed_from(&manifest, &recorded_root);
 
     let (narrowed, idempotent, templates_kept) =
         narrow_conflicts(&raw_plan, &manifest, &not_ours, opts.force);
@@ -305,7 +305,7 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
         if let Action::Conflict { dst, .. } = a {
             conflicts_skipped += 1;
             let entry = manifest.entries.get(dst);
-            match entry.map(|e| owner(&manifest, e, &recorded_root)) {
+            match entry.map(|e| owner(&manifest, e, Some(&recorded_root))) {
                 Some(Owner::User) => tracing::warn!(
                     "keeping {}: adopted, never deployed, and not the same as its source. Run \
                      `krypt link --force` to overwrite it with the repo's version",
@@ -388,7 +388,9 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
         return Ok(UnlinkReport::default());
     };
 
-    let report = unlink_entries(&mut manifest, opts, |_| true)?;
+    // No root: `unlink` reads no config, so only the manifest says which repo
+    // the files came from.
+    let report = unlink_entries(&mut manifest, opts, None, |_| true)?;
     if !opts.dry_run {
         manifest.save(&opts.manifest_path)?;
     }
@@ -396,24 +398,24 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
 }
 
 /// Remove the destinations `manifest` records that `only` accepts, and forget
-/// them. The caller saves the manifest.
+/// them. `root` is the repo the command works from, if it has one. The caller
+/// saves the manifest.
 fn unlink_entries(
     manifest: &mut Manifest,
     opts: &DeployOpts,
+    root: Option<&Path>,
     only: impl Fn(&Path) -> bool,
 ) -> Result<UnlinkReport, DeployError> {
     let mut report = UnlinkReport::default();
     let drift = detect_drift(manifest);
     let mut to_forget: Vec<PathBuf> = Vec::new();
-    let config_dir = opts.config_path.parent().unwrap_or(Path::new(""));
-    let root = absolute_root(config_dir)?;
 
     for d in drift {
         if !only(&d.dst) {
             continue;
         }
         let entry = manifest.entries.get(&d.dst);
-        match entry.map(|e| owner(manifest, e, &root)) {
+        match entry.map(|e| owner(manifest, e, root)) {
             Some(Owner::User) => {
                 tracing::warn!(
                     "keeping {}: adopted, and never deployed from the repo",
@@ -526,7 +528,8 @@ pub fn relink(opts: &DeployOpts) -> Result<(UnlinkReport, LinkReport), DeployErr
         .filter(|a| same_file(a.src(), a.dst()))
         .map(|a| a.dst().to_path_buf())
         .collect();
-    let u = unlink_entries(&mut prepared.manifest, opts, |dst| {
+    let root = Some(prepared.recorded_root.as_path());
+    let u = unlink_entries(&mut prepared.manifest, opts, root, |dst| {
         !sources.contains(dst) && (rewritten.contains(dst) || (remove_all && !left.contains(dst)))
     })?;
     if !opts.dry_run {
@@ -639,25 +642,25 @@ enum Owner {
 }
 
 /// The [`Owner`] of `entry`'s file, for a command working from the repo at
-/// `root`.
-fn owner(manifest: &Manifest, entry: &ManifestEntry, root: &Path) -> Owner {
-    let recorded = &manifest.repo_path;
+/// `root`, or from none, as `unlink` does.
+fn owner(manifest: &Manifest, entry: &ManifestEntry, root: Option<&Path>) -> Owner {
+    let recorded = recorded_repo(manifest);
+    let repos: Vec<&Path> = recorded.into_iter().chain(root).collect();
     if is_users_own(entry) {
         Owner::User
-    } else if is_repo_file(manifest, entry, &[recorded, root]) {
+    } else if is_repo_file(manifest, entry, &repos) {
         Owner::Repo
     } else if entry.src.is_relative() {
         // Deployed from the recorded repo, which may be another, and have
         // lost it.
-        if recorded.is_absolute()
-            && !same_dir(recorded, root)
-            && !recorded.join(&entry.src).is_file()
+        if recorded.is_some_and(|repo| !repo.join(&entry.src).is_file())
+            && root.is_none_or(|root| !deployed_from(manifest, root))
         {
             Owner::Orphan
         } else {
             Owner::Krypt
         }
-    } else if entry.src.starts_with(root) {
+    } else if root.is_some_and(|root| entry.src.starts_with(root)) {
         Owner::Krypt
     } else if entry.src.is_file() {
         Owner::Elsewhere
@@ -669,18 +672,18 @@ fn owner(manifest: &Manifest, entry: &ManifestEntry, root: &Path) -> Owner {
 /// Whether a deploy from `root` may write over `entry`'s file while it holds
 /// what the record says krypt wrote.
 fn may_write(manifest: &Manifest, entry: &ManifestEntry, root: &Path) -> bool {
-    let recorded = &manifest.repo_path;
     // A repo that is gone vouches for nothing.
-    if recorded.is_absolute() && !recorded.is_dir() {
+    if recorded_repo(manifest).is_some_and(|repo| !repo.is_dir()) {
         return false;
     }
-    match owner(manifest, entry, root) {
+    match owner(manifest, entry, Some(root)) {
         Owner::Krypt | Owner::Elsewhere => true,
         // This repo deployed what is there: an edit changes the hash, and a
         // deploy from the checkout the link leads into records an absolute
         // source.
         Owner::Repo => {
-            same_dir(recorded, root) && (entry.src.is_relative() || entry.src.starts_with(root))
+            deployed_from(manifest, root)
+                && (entry.src.is_relative() || entry.src.starts_with(root))
         }
         Owner::User | Owner::Orphan => false,
     }
@@ -748,7 +751,7 @@ fn prunable<'a>(
     manifest: &'a Manifest,
     root: &'a Path,
 ) -> impl Iterator<Item = &'a ManifestEntry> {
-    stale(plan, manifest).filter(move |e| owner(manifest, e, root) == Owner::Krypt)
+    stale(plan, manifest).filter(move |e| owner(manifest, e, Some(root)) == Owner::Krypt)
 }
 
 /// Move each record whose file `plan` now names another way to the planned
@@ -781,6 +784,19 @@ pub(crate) fn absolute_root(root: &Path) -> io::Result<PathBuf> {
     })
 }
 
+/// The repo the manifest says deployed its files, `None` when it does not say:
+/// krypt 0.8.0 recorded a run from inside the repo as an empty path, and one
+/// with a relative `--config` as a relative path. Read against the current
+/// directory, either would name wherever the command is run from.
+fn recorded_repo(manifest: &Manifest) -> Option<&Path> {
+    Some(manifest.repo_path.as_path()).filter(|repo| repo.is_absolute())
+}
+
+/// Whether the manifest records the repo at `root`.
+fn deployed_from(manifest: &Manifest, root: &Path) -> bool {
+    recorded_repo(manifest).is_some_and(|repo| same_dir(repo, root))
+}
+
 /// Whether `a` and `b` are one directory, or spelled the same where neither can
 /// be resolved.
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -797,16 +813,14 @@ fn recorded_elsewhere(
     updating: Option<&Path>,
     host: bool,
 ) -> Option<(Pruning, bool)> {
-    let recorded = &manifest.repo_path;
-    if manifest.entries.is_empty() || (recorded.is_absolute() && same_dir(recorded, root)) {
+    if manifest.entries.is_empty() || deployed_from(manifest, root) {
         return None;
     }
     // Under another platform than the host's nothing is pruned, so there is
     // nothing to say about it.
     let anything_stale = host && prunable(plan, manifest, root).next().is_some();
     let here = root.display();
-    // krypt 0.8.0 recorded a run from inside the repo as an empty path.
-    if !recorded.is_absolute() {
+    let Some(recorded) = recorded_repo(manifest) else {
         if !anything_stale {
             return None;
         }
@@ -816,7 +830,7 @@ fn recorded_elsewhere(
              another repo deployed them, run krypt from there instead"
         );
         return Some((Pruning::Hold, false));
-    }
+    };
     let there = recorded.display();
     if !recorded.is_dir() {
         if host && stale(plan, manifest).next().is_some() {
@@ -2303,6 +2317,14 @@ dst = "${{HOME}}/a"
             (_, P::Elsewhere, S::There, D::Plain) => Some((Owner::Elsewhere, true)),
             (_, P::Elsewhere, S::Lost | S::CheckoutGone, D::Plain) => Some((Owner::Orphan, false)),
         };
+        // With the root unknown, as for `unlink`, only the recorded repo is read
+        // against, and a source is under no root.
+        let unrooted = |cell: (R, P, S, D), rooted: Owner| match cell {
+            (R::This, P::Relative, S::Lost, D::Plain) => Owner::Orphan,
+            (_, P::UnderRoot, S::There, D::Plain) => Owner::Elsewhere,
+            (_, P::UnderRoot, S::Lost, D::Plain) => Owner::Orphan,
+            _ => rooted,
+        };
         let mut cells = Vec::new();
         for recorded in [R::This, R::Live, R::Gone, R::Unknown] {
             for src in [P::Relative, P::UnderRoot, P::Elsewhere] {
@@ -2379,13 +2401,39 @@ dst = "${{HOME}}/a"
             };
 
             let found = (
-                owner(&manifest, &entry, &root),
+                owner(&manifest, &entry, Some(&root)),
                 may_write(&manifest, &entry, &root),
             );
             assert_eq!(found, expected, "{cell:?}");
+            let found = owner(&manifest, &entry, None);
+            assert_eq!(found, unrooted(cell, expected.0), "root unknown: {cell:?}");
             // Adopted and never deployed, it is the user's whatever else holds.
             entry.deployed_at = 0;
-            assert_eq!(owner(&manifest, &entry, &root), Owner::User, "{cell:?}");
+            let found = owner(&manifest, &entry, Some(&root));
+            assert_eq!(found, Owner::User, "{cell:?}");
+        }
+    }
+
+    /// The tests run in the crate's directory: an unknown repo read against the
+    /// current directory would make `Cargo.toml` here its own source.
+    #[test]
+    fn an_unknown_repo_is_not_the_current_directory() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let tmp = tempdir().unwrap();
+        let entry = ManifestEntry {
+            src: PathBuf::from("Cargo.toml"),
+            dst: here.join("Cargo.toml"),
+            kind: EntryKind::Link,
+            hash_src: String::new(),
+            hash_dst: String::new(),
+            deployed_at: 1,
+        };
+        for recorded in ["", "."] {
+            let manifest = Manifest::new(recorded.into());
+            for root in [None, Some(tmp.path())] {
+                assert_eq!(owner(&manifest, &entry, root), Owner::Krypt, "{recorded:?}");
+            }
+            assert!(!deployed_from(&manifest, here), "{recorded:?}");
         }
     }
 
