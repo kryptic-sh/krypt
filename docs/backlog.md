@@ -179,6 +179,18 @@ on `PATH` (following a scoop shim), or document it. HTTPS clones are unaffected.
 - A file reached through a link is recognised as a checkout's only when it lies
   at the recorded `src` there, so a checkout laid out differently is not.
 
+### A deleted checkout can leave files that `update` will not write
+
+Both end in a conflict until `krypt link --force`, and are named as exceptions
+in the sequence test (`deploy/sequences.rs`):
+
+- With the recorded repo deleted, nothing on record is written over, not even
+  what another repo deployed during a held run, whose records name that repo.
+  Refusing only the records not sourced under the current repo would fix it.
+- A clone that ran a held `link` with content the recorded repo did not have, a
+  lagging one say, and was then deleted: what it wrote is kept, as maybe the
+  only copy. That change would not help here.
+
 ### A deploy that cannot save its records leaves them stale
 
 When a write fails and the manifest cannot be saved either, on a full disk say,

@@ -543,6 +543,43 @@ fn adopt_in_your_own_checkout_then_update() {
     assert_eq!(fs::read_to_string(&deployed).expect("read"), "four\n");
 }
 
+/// Run inside a checkout, krypt takes its config by a bare name. A held run so
+/// named must leave the records with the recorded repo too.
+#[test]
+fn held_runs_with_a_bare_config_leave_the_records() {
+    let env = Env::new();
+    let dst = |name: &str| format!("{}/{name}", toml_path(env.home.path()));
+    let config = format!(
+        "[[link]]\nsrc = \".krypt.toml\"\ndst = \"{}\"\n\
+         [[link]]\nsrc = \"rc\"\ndst = \"{}\"\n",
+        dst(".krypt.toml"),
+        dst("rc")
+    );
+    setup_linked(&env, &config, &[("rc", b"one\n")]);
+    let rp = repo_path(&env);
+    let clone = env.path("clone");
+    fs::create_dir_all(&clone).expect("create clone");
+    fs::write(clone.join(".krypt.toml"), &config).expect("write config");
+    let krypt = |dir: &Path, args: &[&str]| {
+        cmd(&env).current_dir(dir).args(args).assert().success();
+    };
+    let read = |path: PathBuf| fs::read_to_string(path).expect("read");
+
+    // From home, behind the repo: the next run from the repo writes.
+    fs::write(rp.join("rc"), "two\n").expect("write source");
+    krypt(env.home.path(), &["link"]);
+    krypt(&rp, &["link"]);
+    assert_eq!(read(env.path("rc")), "two\n");
+
+    // From a clone with the same bytes: `adopt` goes to the repo.
+    fs::write(clone.join("rc"), "two\n").expect("write source");
+    krypt(&clone, &["link"]);
+    fs::write(env.path("rc"), "edited\n").expect("edit");
+    krypt(&rp, &["adopt"]);
+    assert_eq!(read(rp.join("rc")), "edited\n");
+    assert_eq!(read(clone.join("rc")), "two\n");
+}
+
 /// With `core.autocrlf`, the default of Git for Windows, a checkout's lines end
 /// in CRLF and its blobs' in LF, which is no change of the user's.
 #[test]

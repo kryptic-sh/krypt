@@ -1104,6 +1104,9 @@ fn now_unix() -> u64 {
 #[allow(dead_code)]
 fn _ensure_report_in_scope(_: Report) {}
 
+#[cfg(all(test, unix))]
+mod sequences;
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
