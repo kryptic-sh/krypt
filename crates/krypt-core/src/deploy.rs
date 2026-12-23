@@ -350,10 +350,15 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                     .strip_prefix(&repo_root)
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|_| w.src.clone());
-                let src = if absolute_src {
-                    recorded_root.join(src_rel)
-                } else {
+                // Where the recorded repo has these very bytes, the record
+                // stays its own, and goes on following it.
+                let relative = !absolute_src
+                    || recorded_repo(&manifest)
+                        .is_some_and(|repo| same_content(&repo.join(&src_rel), &w.src));
+                let src = if relative {
                     src_rel
+                } else {
+                    recorded_root.join(src_rel)
                 };
                 let entry = ManifestEntry {
                     src,
@@ -366,7 +371,7 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                 // The manifest stays another repo's. An absolute source for a
                 // repo's own file, this run's source often, would only ever
                 // stop the recorded repo's deploys from writing it.
-                if absolute_src && owner(&manifest, &entry, Some(&recorded_root)) == Owner::Repo {
+                if !relative && owner(&manifest, &entry, Some(&recorded_root)) == Owner::Repo {
                     continue;
                 }
                 manifest.record(entry);
@@ -733,10 +738,17 @@ fn is_repo_file(manifest: &Manifest, entry: &ManifestEntry, repos: &[&Path]) -> 
                 .ancestors()
                 .skip(1)
                 .any(|dir| !dir.is_symlink() && is_at(dir, repo))
-            && !manifest.entries.keys().any(|deployed| {
-                deployed.file_name() == config.file_name() && same_file(deployed, &config)
-            })
+            && !is_deployed(manifest, &config)
     })
+}
+
+/// Whether a deploy wrote `file`, as it does the config of a repo that deploys
+/// it to the home directory: that one marks no checkout.
+pub(crate) fn is_deployed(manifest: &Manifest, file: &Path) -> bool {
+    manifest
+        .entries
+        .keys()
+        .any(|deployed| deployed.file_name() == file.file_name() && same_file(deployed, file))
 }
 
 /// The manifest entries `plan` no longer produces.
@@ -803,7 +815,7 @@ pub(crate) fn absolute_root(root: &Path) -> io::Result<PathBuf> {
 /// krypt 0.8.0 recorded a run from inside the repo as an empty path, and one
 /// with a relative `--config` as a relative path. Read against the current
 /// directory, either would name wherever the command is run from.
-fn recorded_repo(manifest: &Manifest) -> Option<&Path> {
+pub(crate) fn recorded_repo(manifest: &Manifest) -> Option<&Path> {
     Some(manifest.repo_path.as_path()).filter(|repo| repo.is_absolute())
 }
 
@@ -2212,11 +2224,9 @@ dst = "${{HOME}}/a"
         let dopts = host_opts(repo_linking(&first, &home, &["a"]), manifest_path.clone());
         link(&dopts).unwrap();
         // Held, and records the file as the second checkout's.
-        link(&host_opts(
-            repo_linking(&second, &home, &["a"]),
-            manifest_path,
-        ))
-        .unwrap();
+        let cfg = repo_linking(&second, &home, &["a"]);
+        fs::write(second.join("a"), "theirs").unwrap();
+        link(&host_opts(cfg, manifest_path)).unwrap();
 
         fs::remove_file(second.join("a")).unwrap();
         fs::write(first.join("a"), "new").unwrap();
@@ -2224,7 +2234,7 @@ dst = "${{HOME}}/a"
         let (u, r) = relink(&dopts).unwrap();
         assert_eq!((u.removed, r.conflicts_skipped), (0, 1), "relink");
         assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
-        assert_eq!(fs::read(home.join("a")).unwrap(), b"a");
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"theirs");
     }
 
     #[cfg(unix)]
@@ -2496,6 +2506,7 @@ dst = "${{HOME}}/a"
         fs::write(home.join(".bashrc"), "edited").unwrap();
         // Run from home, `adopt` would copy the edit onto itself.
         assert_eq!(adopted(&home), 0);
+        link(&from_home).unwrap();
         assert_eq!(link_for_update(&dopts, &repo).unwrap().conflicts_skipped, 1);
         assert_eq!(fs::read(home.join(".bashrc")).unwrap(), b"edited");
         assert_eq!(adopted(&repo), 1);
@@ -2547,6 +2558,177 @@ dst = "${{HOME}}/a"
         let recorded = Manifest::load(&manifest_path).unwrap().unwrap().repo_path;
         assert!(!recorded.components().any(|c| c == Component::ParentDir));
         assert!(same_dir(&recorded, &repo));
+    }
+
+    /// A held run in a clone writes what is already there, and the record stays
+    /// with the repo that deployed the file.
+    #[test]
+    fn adopt_after_a_held_run_goes_to_the_recorded_repo() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let clone = tmp.path().join("clone");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        let cfg = repo_linking(&clone, &home, &["a"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        fs::write(home.join("a"), "edited").unwrap();
+        let report = adopt_edits(&AdoptEditsOpts {
+            manifest_path,
+            repo_path: repo.clone(),
+            only: Vec::new(),
+            dry_run: false,
+        })
+        .unwrap();
+        assert_eq!(report.adopted.len(), 1);
+        assert_eq!(fs::read(repo.join("a")).unwrap(), b"edited");
+        assert_eq!(fs::read(clone.join("a")).unwrap(), b"a");
+
+        fs::remove_dir_all(&clone).unwrap();
+        fs::write(repo.join("a"), "newer").unwrap();
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 0);
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn adopt_leaves_a_file_from_another_checkout_alone() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let other = tmp.path().join("other");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        let cfg = repo_linking(&other, &home, &["a"]);
+        fs::write(other.join("a"), "theirs").unwrap();
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        fs::write(home.join("a"), "edited").unwrap();
+        let adopted = || {
+            let report = adopt_edits(&AdoptEditsOpts {
+                manifest_path: manifest_path.clone(),
+                repo_path: repo.clone(),
+                only: Vec::new(),
+                dry_run: false,
+            });
+            report.unwrap().adopted.len()
+        };
+        assert_eq!(adopted(), 0);
+        assert_eq!(fs::read(other.join("a")).unwrap(), b"theirs");
+
+        fs::remove_dir_all(&other).unwrap();
+        assert_eq!(adopted(), 0);
+        assert!(!other.exists(), "not brought back");
+        assert_eq!(fs::read(repo.join("a")).unwrap(), b"a");
+    }
+
+    /// Recording the edit would count it as deployed from the recorded repo,
+    /// whose next deploy would write over what may be its last copy.
+    #[test]
+    fn adopt_from_another_checkout_does_not_count_the_edit_as_deployed() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let clone = tmp.path().join("clone");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        repo_linking(&clone, &home, &["a"]);
+
+        fs::write(home.join("a"), "edited").unwrap();
+        let report = adopt_edits(&AdoptEditsOpts {
+            manifest_path,
+            repo_path: clone.clone(),
+            only: Vec::new(),
+            dry_run: false,
+        })
+        .unwrap();
+        assert_eq!(report.adopted.len(), 1);
+        assert_eq!(fs::read(clone.join("a")).unwrap(), b"edited");
+
+        fs::remove_dir_all(&clone).unwrap();
+        assert_eq!(link_for_update(&dopts, &repo).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn a_second_adopt_from_another_checkout_takes_the_next_edit() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let clone = tmp.path().join("clone");
+        let dopts = host_opts(repo_linking(&repo, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        repo_linking(&clone, &home, &["a"]);
+
+        let adopted = |repo_path: &Path| {
+            let report = adopt_edits(&AdoptEditsOpts {
+                manifest_path: manifest_path.clone(),
+                repo_path: repo_path.to_path_buf(),
+                only: Vec::new(),
+                dry_run: false,
+            });
+            report.unwrap().adopted.len()
+        };
+        for edit in ["edited", "edited again"] {
+            fs::write(home.join("a"), edit).unwrap();
+            assert_eq!(adopted(&clone), 1, "{edit}");
+            assert_eq!(fs::read_to_string(clone.join("a")).unwrap(), edit);
+        }
+
+        assert_eq!(link_for_update(&dopts, &repo).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"edited again");
+        // The recorded repo's own source, as deployed, is no edit either.
+        assert_eq!(adopted(&repo), 1);
+        assert_eq!(fs::read(repo.join("a")).unwrap(), b"edited again");
+    }
+
+    /// The config a repo deploys to the home directory does not make the home
+    /// directory another checkout.
+    #[test]
+    fn adopt_writes_to_an_absolute_source_beside_a_deployed_config() {
+        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let repo = tmp.path().join("repo");
+        let cfg = repo_linking(&repo, &home, &[".krypt.toml"]);
+        let private = home.join("private/x");
+        fs::create_dir_all(home.join("private")).unwrap();
+        fs::write(&private, "x").unwrap();
+        let config = fs::read_to_string(&cfg).unwrap();
+        fs::write(
+            &cfg,
+            format!(
+                "{config}[[link]]\nsrc = \"{}\"\ndst = \"${{HOME}}/x\"\n",
+                toml_path(&private)
+            ),
+        )
+        .unwrap();
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        fs::write(home.join("x"), "edited").unwrap();
+        let report = adopt_edits(&AdoptEditsOpts {
+            manifest_path,
+            repo_path: repo,
+            only: Vec::new(),
+            dry_run: false,
+        })
+        .unwrap();
+        assert_eq!(report.adopted.len(), 1);
+        assert_eq!(fs::read(&private).unwrap(), b"edited");
     }
 
     #[test]

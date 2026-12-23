@@ -429,7 +429,7 @@ fn test_update_no_init() {
 fn git(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
         .args(args)
         .current_dir(dir)
         .status()
@@ -479,6 +479,68 @@ fn update_needs_no_git_identity() {
     update_succeeds(&env);
 
     assert!(rp.join("next").exists(), "the new commit was checked out");
+}
+
+/// The usual setup: krypt's clone is the recorded repo, and edits are adopted in
+/// a checkout of one's own, committed, pushed and brought back by `update`.
+#[test]
+fn adopt_in_your_own_checkout_then_update() {
+    let env = Env::new();
+    env.create_xdg_dirs();
+    let seed = env.path("seed");
+    fs::create_dir_all(&seed).expect("create seed");
+    git(&seed, &["init", "-q"]);
+    let deployed = env.path("rc");
+    let config = format!(
+        "[[link]]\nsrc = \"rc\"\ndst = \"{}\"\n",
+        toml_path(&deployed)
+    );
+    fs::write(seed.join(".krypt.toml"), config).expect("write config");
+    fs::write(seed.join("rc"), "one\n").expect("write source");
+    git(&seed, &["add", ".krypt.toml", "rc"]);
+    git(&seed, &["commit", "-qm", "initial"]);
+    git(
+        env.home.path(),
+        &["clone", "-q", "--bare", "seed", "origin.git"],
+    );
+    git(env.home.path(), &["clone", "-q", "origin.git", "own"]);
+    let own = env.path("own");
+    let url = format!("file://{}", env.path("origin.git").display());
+    let krypt = |args: &[&str]| {
+        cmd(&env)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(env.home.path())
+            .args(args)
+            .assert()
+            .success();
+    };
+    krypt(&[
+        "init",
+        &url,
+        "--repo-path",
+        &repo_path(&env).to_string_lossy(),
+    ]);
+    krypt(&["link"]);
+
+    for edit in ["two\n", "three\n"] {
+        fs::write(&deployed, edit).expect("edit");
+        krypt(&["adopt", "--repo-path", &own.to_string_lossy()]);
+        let copied = fs::read_to_string(own.join("rc")).expect("read own source");
+        assert_eq!(copied, edit);
+    }
+    let publish = |message: &str| {
+        git(&own, &["commit", "-qam", message]);
+        git(&own, &["push", "-q", "origin", "HEAD"]);
+    };
+    publish("three");
+    update_succeeds(&env);
+    assert_eq!(fs::read_to_string(&deployed).expect("read"), "three\n");
+
+    // The record is clean again, so the next change comes through.
+    fs::write(own.join("rc"), "four\n").expect("write source");
+    publish("four");
+    update_succeeds(&env);
+    assert_eq!(fs::read_to_string(&deployed).expect("read"), "four\n");
 }
 
 /// With `core.autocrlf`, the default of Git for Windows, a checkout's lines end

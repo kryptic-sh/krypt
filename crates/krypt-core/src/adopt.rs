@@ -17,8 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
+use crate::config::CONFIG_FILE;
 use crate::copy::{EntryKind, same_file};
-use crate::deploy::deployed_from;
+use crate::deploy::{absolute_root, deployed_from, is_deployed, recorded_repo};
 use crate::manifest::{
     DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, hash_file,
 };
@@ -135,7 +136,7 @@ pub fn adopt(opts: &AdoptOpts) -> Result<AdoptReport, AdoptError> {
     let mut manifest =
         match Manifest::load(&opts.manifest_path).map_err(|e| AdoptError::Manifest(Box::new(e)))? {
             Some(manifest) => manifest,
-            None => Manifest::new(crate::deploy::absolute_root(&opts.repo_path)?),
+            None => Manifest::new(absolute_root(&opts.repo_path)?),
         };
 
     manifest.record(ManifestEntry {
@@ -211,6 +212,11 @@ pub struct AdoptEditsReport {
 /// Clean entries are silently skipped.  Missing-dst entries are skipped with a
 /// warning to stderr.  After processing, the manifest is saved atomically
 /// (unless `dry_run` is set).
+///
+/// Run from another repo than the one the manifest records, while that one is
+/// still there, the edits are copied and reported, but go on counting as this
+/// machine's own, and a warning says so. Only the source's hash is noted, so
+/// that a further `adopt` there takes the next edit.
 pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError> {
     let manifest =
         Manifest::load(&opts.manifest_path).map_err(|e| AdoptError::Manifest(Box::new(e)))?;
@@ -233,6 +239,11 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
 
     let drift = detect_drift(&manifest);
     let mut updated: Vec<ManifestEntry> = Vec::new();
+    // Recording an edit from here would count it as deployed from there, and
+    // that repo's next deploy would write over it.
+    let another_repo = recorded_repo(&manifest)
+        .filter(|repo| repo.is_dir() && !deployed_from(&manifest, &opts.repo_path))
+        .map(Path::to_path_buf);
 
     for record in drift {
         let named = opts.only.iter().any(|p| same_path(p, &record.dst));
@@ -256,9 +267,27 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
             }
             DriftStatus::Drifted => {
                 let repo_src = opts.repo_path.join(&record.src);
-                // From another repo than the recorded one, this would record
-                // the edit as deployed, and the recorded repo's next deploy
-                // would write over it.
+                // An absolute source outside this repo is another checkout's:
+                // the edit would go there, or bring it back, and count as
+                // deployed.
+                if record.src.is_absolute()
+                    && !record.src.starts_with(absolute_root(&opts.repo_path)?)
+                    && (!record.src.exists()
+                        || record.src.ancestors().skip(1).any(|dir| {
+                            let config = dir.join(CONFIG_FILE);
+                            config.is_file() && !is_deployed(&manifest, &config)
+                        }))
+                {
+                    eprintln!(
+                        "warning: {:?} was deployed from {:?}, another checkout, which {:?} is \
+                         not: nothing adopted. Pass --repo-path with that checkout",
+                        record.dst, record.src, opts.repo_path
+                    );
+                    continue;
+                }
+                // Nothing to copy. And from another repo than the recorded
+                // one this is no adoption: with that one gone or unsaid, the
+                // edit would count as deployed.
                 if same_file(&repo_src, &record.dst) && !deployed_from(&manifest, &opts.repo_path) {
                     eprintln!(
                         "warning: {:?} is the file its edit would be copied to, and {:?} is not \
@@ -273,13 +302,15 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                     Err(e) => return Err(AdoptError::Io(e)),
                 };
-                // Copying over a source edited since the deploy would lose that.
+                // Copying over a source edited since would lose that. What
+                // was deployed is no edit, nor what an earlier `adopt` put
+                // there.
                 let edited_in_repo = in_repo.is_some_and(|hash| {
                     record.current_hash.as_ref() != Some(&hash)
                         && manifest
                             .entries
                             .get(&record.dst)
-                            .is_some_and(|entry| entry.hash_src != hash)
+                            .is_some_and(|entry| entry.hash_src != hash && entry.hash_dst != hash)
                 });
                 if edited_in_repo {
                     eprintln!(
@@ -303,20 +334,35 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
                     src: record.src.clone(),
                     dst: record.dst.clone(),
                 });
-                let never_deployed = manifest
-                    .entries
-                    .get(&record.dst)
-                    .is_some_and(ManifestEntry::is_never_deployed);
-                updated.push(ManifestEntry {
-                    src: record.src,
-                    dst: record.dst,
-                    kind: record.kind,
-                    hash_src: hash.clone(),
-                    hash_dst: hash,
-                    deployed_at: if never_deployed { 0 } else { now_unix() },
-                });
+                let Some(mut entry) = manifest.entries.get(&record.dst).cloned() else {
+                    continue;
+                };
+                // From another repo than the recorded one the destination
+                // still counts as edited, so no deploy writes over it.
+                if another_repo.is_none() {
+                    if !entry.is_never_deployed() {
+                        entry.deployed_at = now_unix();
+                    }
+                    entry.hash_dst = hash.clone();
+                }
+                entry.hash_src = hash;
+                updated.push(entry);
             }
         }
+    }
+
+    if let Some(there) = &another_repo
+        && !opts.dry_run
+        && !report.adopted.is_empty()
+    {
+        let here = &opts.repo_path;
+        eprintln!(
+            "warning: the manifest records {there:?}, which is still there, not {here:?}: the \
+             edits are copied, but not counted as deployed, so a deploy keeps them until \
+             {there:?} has them too. Commit and push them from {here:?}, then run \
+             `krypt update`, or run `krypt adopt --repo-path \"{}\"`",
+            there.display()
+        );
     }
 
     if !opts.dry_run {
