@@ -3,6 +3,33 @@
 Work raised and not finished, decisions still open, and gaps in what has been
 verified. Delete an entry when it ships; `git log` keeps the history.
 
+## Write a refactor plan: file sizes, seams and names (asked by the owner, 2026-12-23)
+
+`AGENTS.md` now carries the org-wide rules on file size, seams, splitting and
+naming. Write the plan that brings this repo in line with them, as
+`docs/plan/NN-file-splits.md`, listed in `docs/plan/00-index.md`. No split
+starts before the plan is reviewed.
+
+Past the limits (over 1,500 production or 3,000 test lines), measured at
+`cd54a12` with inline `#[cfg(test)]` modules counted as tests:
+
+| File                           | Production | Tests |
+| ------------------------------ | ---------- | ----- |
+| `crates/krypt-cli/src/main.rs` | 1,758      | 0     |
+
+The plan needs:
+
+- **Seams.** Read each file whole and list its responsibilities; name each new
+  module for what it owns. The line counts say where to look, not where to cut.
+- **Long functions** that need cutting at their steps, whatever their file's
+  size (not measured yet).
+- **Names** that break the naming rules, listed from a read of the config keys,
+  environment variables, CLI flags, constants, tests and modules (not checked
+  yet). Existing names that break the rules are renamed too, each in a commit of
+  its own.
+- **Order:** one slice per file, set against the other open plans and branches
+  that touch the same files.
+
 ## Decisions needed
 
 ### Require `CI result` before merging
@@ -182,6 +209,14 @@ never sees the fallback). Formatting local time natively needs a time-zone
 crate; `jiff` is already in `Cargo.lock` through `gix`, but depending on it
 directly is a new direct dependency and needs a yes first. Low impact today,
 since logging a battery reading only works on Linux.
+
+### README and CONTRIBUTING.md lag the code
+
+The architecture table in `README.md` calls `krypt-platform` a placeholder that
+exposes only a version constant, but it has the `process` module. The pre-push
+commands under "Development" in `CONTRIBUTING.md` are weaker than CI's: no
+`--locked` or `--all-features`, `cargo test` instead of nextest, and no machete,
+deny, audit or `ci-scope.py --self-test`.
 
 ## Unverified
 
