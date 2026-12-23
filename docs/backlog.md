@@ -91,73 +91,7 @@ the MessageBox-versus-toast choice above.
 ## Bugs
 
 Found by reading the code for [plan 02](plan/02-refactor.md), all in v0.8.0.
-None was reproduced by running anything. The data-loss entries are being fixed
-on `fix/data-loss`, for 0.8.1: delete them when it lands. The panic is in
-plan 02.
-
-### Data loss: `krypt relink` removes every file before it reads the config
-
-`deploy::relink` runs `unlink`, then `link`, and only `link` loads
-`.krypt.toml`. Triggers: a syntax error or unknown key, an unknown `${VAR}`, a
-missing `src`, or no config at all (`resolve_config` returns `./.krypt.toml`, or
-a `--config` path, without checking it). Lost: every deployed file still as
-krypt wrote it, and with `--force` the edited ones too. Edited `[[template]]`
-destinations are kept. A clean file has a copy in the repo, or in its history
-when the missing `src` is the trigger. An edit removed by `--force` has none.
-
-### Data loss: `krypt init --force` deletes the old repo before cloning
-
-`init::prepare_repo_path` calls `remove_dir_all` first, then `gix_clone` runs.
-Triggers: being offline, a mistyped URL or an SSH URL (gix has no SSH).
-`--repo-path` may name any directory, `$HOME` included, and the "already exists"
-error itself suggests `--force`. Lost: the whole directory. Unpushed commits,
-uncommitted and untracked files have no copy.
-
-### Data loss: `link` and `update` prune files that are still wanted
-
-`deploy::prune` deletes each manifest entry the plan no longer produces, if the
-file is still as krypt wrote it. Triggers:
-
-- A literal `include` file, the directory of an include glob (`.krypt/*.toml`),
-  or a `src_glob` directory, renamed upstream matches nothing, which is no
-  error: `krypt update` deletes everything it declared. The content is in the
-  repo under the new name.
-- `krypt link` inside another checkout prunes the first repository's files,
-  since the manifest is global. The sources are still in the first repository.
-- A file just taken in by `krypt adopt`, and not yet in a `[[link]]` or (for a
-  glob) not yet tracked, is deleted from `$HOME` by the next `link`. The only
-  copy left is the one in the repo, untracked until it is added.
-- A case-only rename of a source, on macOS or Windows: `link` writes the new
-  name and then prunes the old one, which is the same file. A second `link`
-  should write it back from the repo.
-- `copy::plan_link` and `include::expand_includes_inner` drop glob errors with
-  `filter_map(|r| r.ok())`, so an unreadable directory looks empty.
-- `expand_includes_inner` does not escape the repo path in its glob, as
-  `copy::literal_glob_root` does for `src_glob`. A repo moved to a path holding
-  `[`, `*` or `?` matches no include.
-
-A renamed plain `src` is safe: `SourceMissing` is returned before `prune`.
-
-### Data loss: `krypt update` overwrites untracked files in the repo
-
-`ensure_clean` uses `is_dirty`, which ignores untracked files, and the gix
-checkout truncates whatever is at a path it writes. Trigger: upstream adds a
-path that exists untracked in the local repo, such as a file `adopt` imported
-and nobody committed. Lost: the local content, with no copy.
-
-### Data loss: `krypt setup` writers drop content
-
-- `write_gitconfig` drops comments, blank lines, keys with no `=`, and lines
-  before the first section.
-- `write_env` replaces the whole file with the answers. It also quotes only
-  values with whitespace and escapes nothing, so `"`, `$`, `;` or a backtick in
-  an answer changes what the shell runs.
-- `generic_template` renders the repo's template over the destination again, so
-  edits made there since the last `setup` are lost.
-- `atomic_write` creates a new file, so the destination's mode is reset.
-
-Lines that came from the template have a copy in the repo. Local edits and
-additions have none.
+None was reproduced by running anything. The panic is in plan 02.
 
 ### `krypt setup` drops the answers of a section with no template
 
@@ -216,9 +150,11 @@ panics on a key or value that is not valid Unicode.
 ### `krypt update` ignores checkout collisions
 
 `gix_ff_pull` discards the outcome of `gix::worktree::state::checkout`, which
-lists collisions there and does not return an error for them. It also moves the
-branch ref before the checkout, so a failed checkout leaves a tree that the next
-run calls dirty. No test covers a successful fast-forward.
+lists collisions there and does not return an error for them.
+`ensure_no_overwrite` refuses the ones an untracked file or directory causes;
+any other is still reported as a successful update. It also moves the branch ref
+before the checkout, so a failed checkout leaves a tree that the next run calls
+dirty.
 
 ### `file://` clones need `git-upload-pack` on `PATH`
 
@@ -231,6 +167,25 @@ from winget's git to scoop's. Options: find `git-upload-pack` next to the `git`
 on `PATH` (following a scoop shim), or document it. HTTPS clones are unaffected.
 
 ## Deferred
+
+### krypt cannot always tell that a file belongs to another checkout
+
+- A manifest holding an empty path, as 0.8.0 recorded a run from inside the
+  repo, names no old checkout. One whose config is not called `.krypt.toml` is
+  then not recognised through a linked directory.
+- With such a path krypt cannot tell that the old repo is gone either, so the
+  first run from a new repo writes over unedited files that both declare.
+  Refusing would conflict for everyone who ran `link` inside their repo.
+- A file reached through a link is recognised as a checkout's only when it lies
+  at the recorded `src` there, so a checkout laid out differently is not.
+
+### `setup`'s `env` writer does not escape answers
+
+`write_env` quotes only an answer with whitespace and escapes nothing, so `"`,
+`;`, a backtick or `$(` in an answer changes what the shell runs when the file
+is sourced. 0.8.1 kept the quoting of 0.8.0, since `$HOME/bin` in an answer must
+still expand. For 0.9.0: escape everything but `$VAR` references, or add a field
+setting that says an answer is literal text.
 
 ### Styled output and progress indicators
 
