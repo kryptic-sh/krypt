@@ -3,33 +3,6 @@
 Work raised and not finished, decisions still open, and gaps in what has been
 verified. Delete an entry when it ships; `git log` keeps the history.
 
-## Write a refactor plan: file sizes, seams and names (asked by the owner, 2026-12-23)
-
-`AGENTS.md` now carries the org-wide rules on file size, seams, splitting and
-naming. Write the plan that brings this repo in line with them, as
-`docs/plan/NN-file-splits.md`, listed in `docs/plan/00-index.md`. No split
-starts before the plan is reviewed.
-
-Past the limits (over 1,500 production or 3,000 test lines), measured at
-`cd54a12` with inline `#[cfg(test)]` modules counted as tests:
-
-| File                           | Production | Tests |
-| ------------------------------ | ---------- | ----- |
-| `crates/krypt-cli/src/main.rs` | 1,758      | 0     |
-
-The plan needs:
-
-- **Seams.** Read each file whole and list its responsibilities; name each new
-  module for what it owns. The line counts say where to look, not where to cut.
-- **Long functions** that need cutting at their steps, whatever their file's
-  size (not measured yet).
-- **Names** that break the naming rules, listed from a read of the config keys,
-  environment variables, CLI flags, constants, tests and modules (not checked
-  yet). Existing names that break the rules are renamed too, each in a commit of
-  its own.
-- **Order:** one slice per file, set against the other open plans and branches
-  that touch the same files.
-
 ## Decisions needed
 
 ### Require `CI result` before merging
@@ -116,6 +89,136 @@ Windows, so `pwsh` first with a `powershell` fallback would work; it ties into
 the MessageBox-versus-toast choice above.
 
 ## Bugs
+
+Found by reading the code for [plan 02](plan/02-refactor.md), all in v0.8.0.
+None was reproduced by running anything. The data-loss entries are being fixed
+on `fix/data-loss`, for 0.8.1: delete them when it lands. The panic is in
+plan 02.
+
+### Data loss: `krypt relink` removes every file before it reads the config
+
+`deploy::relink` runs `unlink`, then `link`, and only `link` loads
+`.krypt.toml`. Triggers: a syntax error or unknown key, an unknown `${VAR}`, a
+missing `src`, or no config at all (`resolve_config` returns `./.krypt.toml`, or
+a `--config` path, without checking it). Lost: every deployed file still as
+krypt wrote it, and with `--force` the edited ones too. Edited `[[template]]`
+destinations are kept. A clean file has a copy in the repo, or in its history
+when the missing `src` is the trigger. An edit removed by `--force` has none.
+
+### Data loss: `krypt init --force` deletes the old repo before cloning
+
+`init::prepare_repo_path` calls `remove_dir_all` first, then `gix_clone` runs.
+Triggers: being offline, a mistyped URL or an SSH URL (gix has no SSH).
+`--repo-path` may name any directory, `$HOME` included, and the "already exists"
+error itself suggests `--force`. Lost: the whole directory. Unpushed commits,
+uncommitted and untracked files have no copy.
+
+### Data loss: `link` and `update` prune files that are still wanted
+
+`deploy::prune` deletes each manifest entry the plan no longer produces, if the
+file is still as krypt wrote it. Triggers:
+
+- A literal `include` file, the directory of an include glob (`.krypt/*.toml`),
+  or a `src_glob` directory, renamed upstream matches nothing, which is no
+  error: `krypt update` deletes everything it declared. The content is in the
+  repo under the new name.
+- `krypt link` inside another checkout prunes the first repository's files,
+  since the manifest is global. The sources are still in the first repository.
+- A file just taken in by `krypt adopt`, and not yet in a `[[link]]` or (for a
+  glob) not yet tracked, is deleted from `$HOME` by the next `link`. The only
+  copy left is the one in the repo, untracked until it is added.
+- A case-only rename of a source, on macOS or Windows: `link` writes the new
+  name and then prunes the old one, which is the same file. A second `link`
+  should write it back from the repo.
+- `copy::plan_link` and `include::expand_includes_inner` drop glob errors with
+  `filter_map(|r| r.ok())`, so an unreadable directory looks empty.
+- `expand_includes_inner` does not escape the repo path in its glob, as
+  `copy::literal_glob_root` does for `src_glob`. A repo moved to a path holding
+  `[`, `*` or `?` matches no include.
+
+A renamed plain `src` is safe: `SourceMissing` is returned before `prune`.
+
+### Data loss: `krypt update` overwrites untracked files in the repo
+
+`ensure_clean` uses `is_dirty`, which ignores untracked files, and the gix
+checkout truncates whatever is at a path it writes. Trigger: upstream adds a
+path that exists untracked in the local repo, such as a file `adopt` imported
+and nobody committed. Lost: the local content, with no copy.
+
+### Data loss: `krypt setup` writers drop content
+
+- `write_gitconfig` drops comments, blank lines, keys with no `=`, and lines
+  before the first section.
+- `write_env` replaces the whole file with the answers. It also quotes only
+  values with whitespace and escapes nothing, so `"`, `$`, `;` or a backtick in
+  an answer changes what the shell runs.
+- `generic_template` renders the repo's template over the destination again, so
+  edits made there since the last `setup` are lost.
+- `atomic_write` creates a new file, so the destination's mode is reset.
+
+Lines that came from the template have a copy in the repo. Local edits and
+additions have none.
+
+### `krypt setup` drops the answers of a section with no template
+
+A `[prompts.*]` section that no `[[template]]` names is asked, counted as run
+and never written.
+
+### `krypt doctor` does not check `src_glob` sources
+
+`doctor::check_link_sources` reads only `src`. A `src_glob` directory that is
+gone still reports "all N exist".
+
+### `[paths]` overrides do not reach step args or command predicates
+
+`include::load_with_includes` calls `resolve_step_vars` with a plain
+`Resolver::new()`. A `${NAME}` defined only under `[paths]` fails the load as an
+unknown variable, and an overridden built-in keeps its default.
+`dispatch::run_in_group_with` and `dry_run_plan` build `DefaultPredicateEnv`
+without the overrides too; `hooks` applies them.
+
+### `krypt setup --dry-run` ignores `read_var`
+
+`cmd_setup` passes empty destinations under `--dry-run`, so `resolve_default`
+cannot read the current value. With `--yes`, a field whose only default is
+`read_var` fails in the dry run and works in the real one.
+
+### `adopt --src` can suggest the wrong `dst`
+
+`adopt::build_link_suggestion` prints `${HOME}/<src>` whenever the destination
+ends with `src`. `krypt adopt /etc/pacman.conf --src etc/pacman.conf` suggests
+`${HOME}/etc/pacman.conf`.
+
+### `krypt <group>` flag handling
+
+`cmd_external` rejects `--all`, which its own listing tells the user to pass,
+and `--help`, which the `Command::description` docs promise. A trailing
+`--config` with no value is ignored. `krypt paths --config` with a missing file
+is ignored too.
+
+### A typo in `krypt deps` selects nothing and succeeds
+
+`--group` with an unknown name installs nothing and exits 0. A
+`required_platforms` value such as `"Linux"` filters the group out everywhere:
+nothing validates it.
+
+### `krypt doctor` exits 0 with a check that needs attention
+
+`DoctorReport::is_all_green` leaves out `hooks` and `package_manager`, while
+`render_text` counts their warnings. A hook that never runs prints "1/11 checks
+need attention" and exits 0.
+
+### A non-UTF-8 environment variable panics krypt
+
+`Resolver::new` and `Resolver::for_platform` collect `std::env::vars`, which
+panics on a key or value that is not valid Unicode.
+
+### `krypt update` ignores checkout collisions
+
+`gix_ff_pull` discards the outcome of `gix::worktree::state::checkout`, which
+lists collisions there and does not return an error for them. It also moves the
+branch ref before the checkout, so a failed checkout leaves a tree that the next
+run calls dirty. No test covers a successful fast-forward.
 
 ### `file://` clones need `git-upload-pack` on `PATH`
 
