@@ -75,6 +75,8 @@ patch bumps.
   every unpushed commit and uncommitted or untracked file. It now clones first,
   then moves the old directory aside to `<repo>.old` (`.old.1` and so on) and
   says where it is; delete it yourself. A failed clone changes nothing.
+- **`krypt update` works on a machine with no git identity.** It failed unless
+  `user.name` and `user.email` were set.
 
 ## [0.8.0] - 2026-12-23
 

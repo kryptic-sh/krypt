@@ -370,6 +370,48 @@ fn test_update_no_init() {
     );
 }
 
+/// Run the system `git` in `dir`, as a test identity.
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git should be runnable");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+/// The sandbox has no git identity, which the reflog entries `update` writes
+/// ask for.
+#[test]
+fn update_needs_no_git_identity() {
+    let env = Env::new();
+    env.create_xdg_dirs();
+    let origin = env.path("origin");
+    fs::create_dir_all(&origin).expect("create origin");
+    git(&origin, &["init", "-q"]);
+    fs::write(origin.join(".krypt.toml"), "[meta]\n").expect("write config");
+    git(&origin, &["add", ".krypt.toml"]);
+    git(&origin, &["commit", "-qm", "initial"]);
+    let url = format!("file://{}", origin.display());
+    let rp = repo_path(&env);
+    cmd(&env)
+        .args(["init", &url, "--repo-path", &rp.to_string_lossy()])
+        .assert()
+        .success();
+    fs::write(origin.join("next"), "next").expect("write file");
+    git(&origin, &["add", "next"]);
+    git(&origin, &["commit", "-qm", "next"]);
+
+    cmd(&env)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["update", "--skip-hooks"])
+        .assert()
+        .success();
+    assert!(rp.join("next").exists(), "the new commit was checked out");
+}
+
 /// `krypt adopt <file>` — after init, file appears in repo, manifest updated.
 #[test]
 fn test_adopt() {

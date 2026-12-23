@@ -274,7 +274,11 @@ pub fn update(opts: &UpdateOpts) -> Result<UpdateReport, UpdateError> {
 /// 4. Advance the local branch ref and check out the new tree.
 fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
     // ── 1. Dirty check ───────────────────────────────────────────────────────
-    let repo = ensure_clean(repo_path)?;
+    let mut repo = ensure_clean(repo_path)?;
+    // The fetch and the branch update write reflog entries, which need a
+    // committer, and a machine with no git identity has none.
+    repo.committer_or_set_generic_fallback()
+        .map_err(|e| UpdateError::RefEdit(e.into()))?;
 
     // ── 2. Fetch from the default remote ────────────────────────────────────
     let interrupt = AtomicBool::new(false);
