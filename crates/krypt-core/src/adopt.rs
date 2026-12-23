@@ -255,6 +255,27 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
             }
             DriftStatus::Drifted => {
                 let repo_src = opts.repo_path.join(&record.src);
+                let in_repo = match hash_file(&repo_src) {
+                    Ok(hash) => Some(hash),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(AdoptError::Io(e)),
+                };
+                // Copying over a source edited since the deploy would lose that.
+                let edited_in_repo = in_repo.is_some_and(|hash| {
+                    record.current_hash.as_ref() != Some(&hash)
+                        && manifest
+                            .entries
+                            .get(&record.dst)
+                            .is_some_and(|entry| entry.hash_src != hash)
+                });
+                if edited_in_repo {
+                    eprintln!(
+                        "warning: {:?} changed in the repo since it was deployed and differs from \
+                         {:?}, leaving both alone; merge them by hand",
+                        repo_src, record.dst
+                    );
+                    continue;
+                }
                 if !opts.dry_run {
                     copy_atomic_simple(&record.dst, &repo_src)?;
                 }
@@ -848,6 +869,25 @@ mod tests {
             fs::read(repo.path().join(".gitconfig.local.template")).unwrap(),
             b"edited on this machine"
         );
+    }
+
+    #[test]
+    fn adopt_edits_keeps_a_source_edited_in_the_repo() {
+        let (repo, _home, _state, manifest_path, link_dst, _template_dst) =
+            drifted_link_and_template();
+        let source = repo.path().join(".starship.toml");
+        fs::write(&source, b"edited in the repo").unwrap();
+
+        let report = adopt_edits(&AdoptEditsOpts {
+            manifest_path,
+            repo_path: repo.path().to_path_buf(),
+            only: vec![link_dst],
+            dry_run: false,
+        })
+        .unwrap();
+
+        assert!(report.adopted.is_empty());
+        assert_eq!(fs::read(&source).unwrap(), b"edited in the repo");
     }
 
     #[test]

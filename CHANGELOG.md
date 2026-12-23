@@ -92,6 +92,11 @@ patch bumps.
   `generic_template` included, copies a file whose content it changes to
   `<file>.krypt-bak` (`.krypt-bak.1` and so on, never over an earlier one) and
   keeps the file's mode.
+- **`krypt adopt` no longer overwrites a source you edited in the repo.** Taking
+  in a deployed file's edits copied it over the source without looking, so
+  uncommitted changes there were lost. A source that changed since the deploy
+  and differs from the deployed file is now skipped with a warning: merge the
+  two by hand.
 
 ## [0.8.0] - 2026-12-23
 
