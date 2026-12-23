@@ -481,3 +481,66 @@ dst = "${HOME}/.config/app/"
         "non-git fallback should match both files"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_directory_a_src_glob_cannot_read_is_an_error() {
+    let repo = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let locked = repo.path().join("conf/locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway, and then there is nothing to report.
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
+
+    let cfg = parse(
+        r#"
+[[link]]
+src_glob = "conf/**/*"
+dst = "${HOME}/conf/"
+"#,
+    );
+    let result = plan(&cfg, repo.path(), &make_resolver(home.path()));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(result, Err(PlanError::Glob { .. })), "{result:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_an_error_only_over_tracked_files() {
+    let repo = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let tracked = repo.path().join("conf/tracked");
+    let clutter = repo.path().join("conf/clutter");
+    fs::create_dir_all(&tracked).unwrap();
+    fs::create_dir_all(&clutter).unwrap();
+    fs::write(tracked.join("a"), b"a\n").unwrap();
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["add", "conf/tracked/a"]);
+
+    let cfg = parse(
+        r#"
+[[link]]
+src_glob = "conf/**/*"
+dst = "${HOME}/conf/"
+"#,
+    );
+    let resolver = make_resolver(home.path());
+    let plan_with_locked = |locked: &Path| {
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it anyway, and then there is nothing to check.
+        let readable = fs::read_dir(locked).is_ok();
+        let result = plan(&cfg, repo.path(), &resolver);
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+        (!readable).then_some(result)
+    };
+
+    if let Some(result) = plan_with_locked(&clutter) {
+        assert_eq!(result.unwrap().actions.len(), 1);
+    }
+    if let Some(result) = plan_with_locked(&tracked) {
+        assert!(matches!(result, Err(PlanError::Glob { .. })), "{result:?}");
+    }
+}

@@ -17,6 +17,7 @@ use std::{fs, io};
 use glob::glob;
 
 use crate::config::{Config, ConfigError, Meta, parse_str, resolve_step_vars};
+use crate::copy::literal_glob_root;
 use crate::paths::Resolver;
 
 /// Maximum include-nesting depth before we bail out.
@@ -57,8 +58,11 @@ pub enum IncludeError {
         last: PathBuf,
     },
 
-    /// A glob pattern was syntactically invalid.
-    #[error("glob pattern {pattern:?} from {base}: {reason}")]
+    /// A glob pattern was invalid, or matching it failed, such as on a
+    /// directory that could not be read.
+    #[error(
+        "glob pattern {pattern:?} from {base}: {reason}; nothing was deleted, fix it and run again"
+    )]
     Glob {
         /// The raw pattern string from the config.
         pattern: String,
@@ -122,14 +126,17 @@ fn expand_includes_inner(
     // Collect the expanded paths for every glob pattern, sorted + de-duped.
     let mut matched_paths: Vec<PathBuf> = Vec::new();
     for pattern in &cfg.include {
-        let full_pattern = base_dir.join(pattern);
-        let pattern_str = full_pattern.to_string_lossy().into_owned();
-        let entries = glob(&pattern_str).map_err(|e| IncludeError::Glob {
+        let failed = |reason: String| IncludeError::Glob {
             pattern: pattern.clone(),
             base: base_dir.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-        let mut local: Vec<PathBuf> = entries.filter_map(|res| res.ok()).collect();
+            reason,
+        };
+        let full_pattern = Path::new(&literal_glob_root(base_dir)).join(pattern);
+        let pattern_str = full_pattern.to_string_lossy().into_owned();
+        let entries = glob(&pattern_str).map_err(|e| failed(e.to_string()))?;
+        let mut local = entries
+            .collect::<Result<Vec<PathBuf>, _>>()
+            .map_err(|e| failed(e.to_string()))?;
         local.sort();
         for p in local {
             if !matched_paths.contains(&p) {
@@ -269,6 +276,41 @@ mod tests {
         let mut c = Config::default();
         c.meta.name = name.to_string();
         c
+    }
+
+    #[test]
+    fn an_include_is_found_under_a_directory_with_glob_characters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("do[ts]");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join(".krypt.toml"), "include = [\"extra.toml\"]\n").unwrap();
+        fs::write(repo.join("extra.toml"), "[meta]\nname = \"extra\"\n").unwrap();
+
+        let cfg = load_with_includes(repo.join(".krypt.toml")).unwrap();
+        assert_eq!(cfg.meta.name, "extra");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_an_include_cannot_read_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(tmp.path().join(".krypt.toml"), "include = [\"*/*.toml\"]\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it anyway, and then there is nothing to report.
+        if fs::read_dir(&locked).is_ok() {
+            return;
+        }
+
+        let result = load_with_includes(tmp.path().join(".krypt.toml"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(result, Err(IncludeError::Glob { .. })),
+            "{result:?}"
+        );
     }
 
     // merge_meta: later non-empty name wins

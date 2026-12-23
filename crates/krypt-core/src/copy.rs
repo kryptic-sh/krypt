@@ -46,8 +46,9 @@ pub enum PlanError {
         source: ResolveError,
     },
 
-    /// Glob pattern was syntactically invalid.
-    #[error("invalid glob pattern {pattern:?}: {reason}")]
+    /// A glob pattern was invalid, or matching it failed, such as on a
+    /// directory that could not be read.
+    #[error("glob pattern {pattern:?}: {reason}; nothing was deleted, fix it and run again")]
     Glob {
         /// The pattern from the config.
         pattern: String,
@@ -236,7 +237,36 @@ fn plan_link(
         })?;
         let glob_prefix = glob_prefix_of(src_glob);
         let strip_root = repo_root.join(&glob_prefix);
-        let mut paths: Vec<PathBuf> = matches.filter_map(|r| r.ok()).collect();
+        // A directory left out here would look like its files were removed
+        // from the repo, and `deploy` prunes those. One with nothing tracked
+        // under it deploys nothing either way.
+        let holds_nothing_tracked = |dir: &Path| {
+            let Some(tracked) = tracked else {
+                return false;
+            };
+            let Ok(dir) = dir.strip_prefix(repo_root) else {
+                return false;
+            };
+            // A `./` pattern keeps its `.` in front when `repo_root` is empty.
+            let dir: PathBuf = dir
+                .components()
+                .filter(|c| *c != Component::CurDir)
+                .collect();
+            !tracked.iter().any(|file| file.starts_with(&dir))
+        };
+        let mut paths = Vec::new();
+        for found in matches {
+            match found {
+                Ok(path) => paths.push(path),
+                Err(e) if holds_nothing_tracked(e.path()) => {}
+                Err(e) => {
+                    return Err(PlanError::Glob {
+                        pattern: full_pattern,
+                        reason: e.to_string(),
+                    });
+                }
+            }
+        }
         paths.sort();
         for src_path in paths {
             // Glob can match directories; skip those, copy only files.
@@ -323,7 +353,7 @@ fn build_action(src: &Path, dst: &Path, kind: EntryKind) -> Action {
 /// containing `[`, `]`, `*` or `?` is not read as glob syntax. A Windows path
 /// prefix (`C:`, `\\?\C:`) is kept verbatim: `glob` parses it separately, and
 /// a verbatim prefix itself contains `?`.
-fn literal_glob_root(root: &Path) -> String {
+pub(crate) fn literal_glob_root(root: &Path) -> String {
     let mut components = root.components().peekable();
     let mut pattern = String::new();
     if let Some(Component::Prefix(prefix)) = components.peek() {

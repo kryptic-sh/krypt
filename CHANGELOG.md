@@ -15,6 +15,13 @@ patch bumps.
   so a syntax error, an unknown `${VAR}`, a missing source or no config at all
   left your files deleted, edited ones included with `--force`. It now loads the
   config, plans, and opens every source it will copy before it removes anything.
+- **A directory krypt cannot read is now an error, not an empty match.** A
+  `src_glob` or `include` skipped it silently, so `link` and `update` then
+  pruned the files deployed from it. A `src_glob` in a git repository still
+  skips one that holds no tracked file.
+- **`include` patterns are found in a repo whose path contains `[`, `*` or
+  `?`.** They matched nothing there, so `link` and `update` pruned every file
+  the included configs had declared.
 
 ## [0.8.0] - 2026-12-23
 
