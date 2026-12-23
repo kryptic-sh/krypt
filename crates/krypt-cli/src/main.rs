@@ -16,7 +16,8 @@ use clap_complete::Shell;
 use color_eyre::Result;
 use krypt_core::adopt::{AdoptEditsOpts, AdoptError, AdoptOpts, adopt, adopt_edits, same_path};
 use krypt_core::battery::{BatteryError, BatteryReader, default_reader};
-use krypt_core::deploy::{DeployOpts, LinkReport, UnlinkReport, link, relink, unlink};
+use krypt_core::copy::ExecError;
+use krypt_core::deploy::{DeployError, DeployOpts, LinkReport, UnlinkReport, link, relink, unlink};
 use krypt_core::dispatch::{DispatchError, DispatchOpts, list_in_group, run_in_group};
 use krypt_core::doctor::{DoctorOpts, doctor};
 use krypt_core::init::{InitError, InitOpts, init};
@@ -956,7 +957,19 @@ fn cmd_unlink(manifest: Option<PathBuf>, dry_run: bool, force: bool) -> Result<E
 
 fn cmd_relink(args: DeployArgs) -> Result<ExitCode> {
     let opts = deploy_opts_from(&args)?;
-    let (u, l) = relink(&opts).map_err(color_eyre::eyre::Report::msg)?;
+    let (u, l) = relink(&opts).map_err(|e| {
+        // These are all found before `relink` removes anything.
+        if matches!(
+            e,
+            DeployError::Config(_)
+                | DeployError::Include(_)
+                | DeployError::Plan(_)
+                | DeployError::Exec(ExecError::SourceMissing(_))
+        ) {
+            eprintln!("nothing was deleted: fix the error and run `krypt relink` again");
+        }
+        color_eyre::eyre::Report::msg(e)
+    })?;
     println!("unlink:");
     print_unlink_report(&u, opts.dry_run);
     println!("link:");

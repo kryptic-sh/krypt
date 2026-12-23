@@ -32,17 +32,19 @@
 //! an edited `[[template]]` destination, which `unlink` keeps (and keeps
 //! recorded) just as `link` does.
 //!
-//! `relink` = unlink + link.
+//! `relink` = unlink + link, except that everything `link` needs (config,
+//! plan, sources) is loaded and checked before `unlink` removes anything.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::config::{Config, ConfigError};
 use crate::copy::{
-    Action, EntryKind, ExecError, ExecOpts, PlanError, Report, execute as execute_plan, plan,
+    Action, EntryKind, ExecError, ExecOpts, Plan, PlanError, Report, execute as execute_plan, plan,
 };
 use crate::manifest::{
     DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, entry_drift, hash_file,
@@ -151,12 +153,38 @@ pub struct UnlinkReport {
 /// Deploy every entry in the config. Idempotent — re-runs over a clean
 /// state make no changes.
 pub fn link(opts: &DeployOpts) -> Result<LinkReport, DeployError> {
+    deploy(opts, prepare(opts)?)
+}
+
+/// What a deploy works from, gathered before it touches any file.
+struct Prepared {
+    repo_root: PathBuf,
+    raw_plan: Plan,
+    manifest: Manifest,
+}
+
+fn prepare(opts: &DeployOpts) -> Result<Prepared, DeployError> {
     let (cfg, repo_root) = load_config(&opts.config_path)?;
     let resolver = build_resolver(opts.platform, &cfg);
 
     let raw_plan = plan(&cfg, &repo_root, &resolver)?;
-    let mut manifest =
+    let manifest =
         Manifest::load(&opts.manifest_path)?.unwrap_or_else(|| Manifest::new(repo_root.clone()));
+
+    Ok(Prepared {
+        repo_root,
+        raw_plan,
+        manifest,
+    })
+}
+
+/// The part of [`link`] that writes: execute, prune, record.
+fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployError> {
+    let Prepared {
+        repo_root,
+        raw_plan,
+        mut manifest,
+    } = prepared;
     manifest.repo_path = repo_root.clone();
 
     let (narrowed, idempotent, templates_kept) = narrow_conflicts(&raw_plan, &manifest, opts.force);
@@ -225,8 +253,18 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
         return Ok(UnlinkReport::default());
     };
 
+    let report = unlink_entries(&mut manifest, opts)?;
+    if !opts.dry_run {
+        manifest.save(&opts.manifest_path)?;
+    }
+    Ok(report)
+}
+
+/// Remove the destinations `manifest` records and forget them. The caller
+/// saves the manifest.
+fn unlink_entries(manifest: &mut Manifest, opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
     let mut report = UnlinkReport::default();
-    let drift = detect_drift(&manifest);
+    let drift = detect_drift(manifest);
     let mut to_forget: Vec<PathBuf> = Vec::new();
 
     for d in drift {
@@ -263,7 +301,6 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
         for dst in &to_forget {
             manifest.forget(dst);
         }
-        manifest.save(&opts.manifest_path)?;
     }
 
     Ok(report)
@@ -271,9 +308,24 @@ pub fn unlink(opts: &DeployOpts) -> Result<UnlinkReport, DeployError> {
 
 /// Convenience: [`unlink`] followed by [`link`]. Useful after large
 /// config edits where you want a clean redeploy.
+///
+/// The config is loaded and planned, and every source to be copied is opened,
+/// before anything is removed.
+///
+/// # Errors
+///
+/// As [`link`]. An error from the config, the plan or a source leaves every
+/// destination as it was.
 pub fn relink(opts: &DeployOpts) -> Result<(UnlinkReport, LinkReport), DeployError> {
-    let u = unlink(opts)?;
-    let l = link(opts)?;
+    let mut prepared = prepare(opts)?;
+    let (next, ..) = narrow_conflicts(&prepared.raw_plan, &prepared.manifest, opts.force);
+    check_sources(&next)?;
+
+    let u = unlink_entries(&mut prepared.manifest, opts)?;
+    if !opts.dry_run {
+        prepared.manifest.save(&opts.manifest_path)?;
+    }
+    let l = deploy(opts, prepared)?;
     Ok((u, l))
 }
 
@@ -295,6 +347,15 @@ fn narrow_conflicts(
         match action {
             Action::Copy { .. } => out.push(action.clone()),
             Action::Conflict { src, dst, kind } => {
+                // Gone since it was planned: `relink` removed it.
+                if !dst.exists() {
+                    out.push(Action::Copy {
+                        src: src.clone(),
+                        dst: dst.clone(),
+                        kind: *kind,
+                    });
+                    continue;
+                }
                 let ours = manifest
                     .entries
                     .get(dst)
@@ -335,6 +396,36 @@ fn narrow_conflicts(
         idempotent,
         templates_kept,
     )
+}
+
+/// Open every source `narrowed` is going to copy.
+fn check_sources(narrowed: &Plan) -> Result<(), ExecError> {
+    for action in &narrowed.actions {
+        let Action::Copy { src, dst, .. } = action else {
+            continue;
+        };
+        let opened = File::open(src).and_then(|f| f.metadata()).and_then(|meta| {
+            if meta.is_file() {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"))
+            }
+        });
+        match opened {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(ExecError::SourceMissing(src.clone()));
+            }
+            Err(source) => {
+                return Err(ExecError::Io {
+                    src: src.clone(),
+                    dst: dst.clone(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What [`prune`] did with each entry it forgot.
@@ -1026,6 +1117,51 @@ dst = "${{HOME}}/a"
         assert_eq!(u.removed, 1);
         assert_eq!(l.written, 1);
         assert!(home.path().join("a").exists());
+    }
+
+    #[test]
+    fn relink_removes_nothing_when_the_config_or_a_source_is_broken() {
+        let repo = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let state = tempdir().unwrap();
+
+        let header = format!("[paths]\nHOME = \"{}\"\n\n", toml_path(home.path()));
+        let entry =
+            |name: &str| format!("[[link]]\nsrc = \"{name}\"\ndst = \"${{HOME}}/{name}\"\n");
+        let cfg_path = synth_repo(repo.path(), &[("a", b"a1"), ("b", b"b1")]);
+        let good = format!("{header}{}{}", entry("a"), entry("b"));
+        fs::write(&cfg_path, &good).unwrap();
+        let manifest_path = state.path().join("manifest.json");
+        let dopts = opts(cfg_path.clone(), manifest_path.clone(), true);
+        link(&dopts).unwrap();
+        fs::write(home.path().join("b"), b"edited").unwrap();
+
+        let intact = |what: &str| {
+            assert_eq!(fs::read(home.path().join("a")).unwrap(), b"a1", "{what}");
+            assert_eq!(
+                fs::read(home.path().join("b")).unwrap(),
+                b"edited",
+                "{what}"
+            );
+            let m = Manifest::load(&manifest_path).unwrap().unwrap();
+            assert_eq!(m.entries.len(), 2, "{what}");
+        };
+
+        fs::write(&cfg_path, "this is not toml [").unwrap();
+        assert!(matches!(relink(&dopts), Err(DeployError::Config(_))));
+        intact("syntax error");
+
+        fs::write(&cfg_path, &good).unwrap();
+        fs::remove_file(repo.path().join("b")).unwrap();
+        assert!(matches!(
+            relink(&dopts),
+            Err(DeployError::Exec(ExecError::SourceMissing(_)))
+        ));
+        intact("missing source");
+
+        fs::remove_file(&cfg_path).unwrap();
+        assert!(relink(&dopts).is_err());
+        intact("no config");
     }
 
     #[test]

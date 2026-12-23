@@ -8,6 +8,14 @@ patch bumps.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`krypt relink` no longer removes deployed files before it knows it can write
+  them again.** It unlinked everything first and only then read `.krypt.toml`,
+  so a syntax error, an unknown `${VAR}`, a missing source or no config at all
+  left your files deleted, edited ones included with `--force`. It now loads the
+  config, plans, and opens every source it will copy before it removes anything.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

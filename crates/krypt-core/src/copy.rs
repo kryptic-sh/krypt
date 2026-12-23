@@ -81,7 +81,9 @@ pub enum ExecError {
     },
 
     /// Source path didn't exist when we tried to copy it.
-    #[error("source missing: {0:?}")]
+    #[error(
+        "source missing: {0:?}; nothing was deleted (restore it, or remove the entry that names it)"
+    )]
     SourceMissing(PathBuf),
 }
 
