@@ -49,6 +49,9 @@ patch bumps.
   again.** It unlinked every deployed file first, although `link` never prunes
   under `--platform`. Such a run no longer changes which repo the manifest
   records, either.
+- **Renaming a destination only in case no longer deletes it** (macOS and
+  Windows). `link` wrote the new name, then pruned the old one, which is the
+  same file.
 
 ## [0.8.0] - 2026-12-23
 

@@ -57,6 +57,7 @@ use thiserror::Error;
 use crate::config::{Config, ConfigError};
 use crate::copy::{
     Action, EntryKind, ExecError, ExecOpts, Plan, PlanError, Report, execute as execute_plan, plan,
+    same_file,
 };
 use crate::include::load_noting_unmatched;
 use crate::manifest::{
@@ -209,8 +210,9 @@ fn prepare(opts: &DeployOpts, updating: Option<&Path>) -> Result<Prepared, Deplo
 
     let raw_plan = plan(&cfg, &repo_root, &resolver)?;
     let recorded_root = absolute_root(&repo_root)?;
-    let manifest = Manifest::load(&opts.manifest_path)?
+    let mut manifest = Manifest::load(&opts.manifest_path)?
         .unwrap_or_else(|| Manifest::new(recorded_root.clone()));
+    follow_renames(&raw_plan, &mut manifest);
 
     let host = opts.platform.is_none_or(|p| p == Platform::current());
     let decided = recorded_elsewhere(&raw_plan, &manifest, &recorded_root, updating, host);
@@ -568,6 +570,26 @@ fn prunable<'a>(
     root: &'a Path,
 ) -> impl Iterator<Item = &'a ManifestEntry> {
     stale(plan, manifest).filter(move |e| !e.src.is_absolute() || e.src.starts_with(root))
+}
+
+/// Move each record whose file `plan` now names another way to the planned
+/// name. Pruning it as stale would delete the file just written.
+fn follow_renames(plan: &Plan, manifest: &mut Manifest) {
+    let renamed: Vec<(PathBuf, PathBuf)> = stale(plan, manifest)
+        .filter_map(|entry| {
+            plan.actions
+                .iter()
+                .map(Action::dst)
+                .find(|dst| same_file(&entry.dst, dst))
+                .map(|dst| (entry.dst.clone(), dst.to_path_buf()))
+        })
+        .collect();
+    for (old, new) in renamed {
+        if let Some(mut entry) = manifest.forget(&old) {
+            entry.dst.clone_from(&new);
+            manifest.entries.entry(new).or_insert(entry);
+        }
+    }
 }
 
 /// `root` as the manifest records it: absolute, since a command run inside the
@@ -1662,6 +1684,47 @@ dst = "${{HOME}}/a"
         let r = link(&dopts).unwrap();
         assert_eq!((r.pruned_removed, r.pruned_kept), (0, 1));
         assert!(home.join("conf/sub/x").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_destination_respelled_to_the_same_file_is_not_pruned() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(home.join("real")).unwrap();
+        std::os::unix::fs::symlink(home.join("real"), home.join("alias")).unwrap();
+        let repo = tmp.path().join("repo");
+        let cfg_path = repo_linking(&repo, &home, &["a"]);
+        let cfg = fs::read_to_string(&cfg_path).unwrap();
+        fs::write(&cfg_path, cfg.replace("${HOME}/a", "${HOME}/real/a")).unwrap();
+        let dopts = host_opts(cfg_path.clone(), tmp.path().join("manifest.json"));
+        link(&dopts).unwrap();
+
+        fs::write(&cfg_path, cfg.replace("${HOME}/a", "${HOME}/alias/a")).unwrap();
+        let r = link(&dopts).unwrap();
+        assert_eq!(r.pruned_removed, 0);
+        assert!(home.join("real/a").exists());
+        let m = Manifest::load(&dopts.manifest_path).unwrap().unwrap();
+        let tracked: Vec<_> = m.entries.keys().cloned().collect();
+        assert_eq!(tracked, vec![home.join("alias/a")]);
+    }
+
+    /// Only a file system that ignores case can rename a file this way.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_case_only_rename_keeps_the_deployed_file() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let cfg_path = repo_linking(&repo, &home, &["conf"]);
+        let dopts = host_opts(cfg_path, tmp.path().join("manifest.json"));
+        link(&dopts).unwrap();
+
+        fs::rename(repo.join("conf"), repo.join("Conf")).unwrap();
+        repo_linking(&repo, &home, &["Conf"]);
+        let r = link(&dopts).unwrap();
+        assert_eq!((r.pruned_removed, r.conflicts_skipped), (0, 0));
+        assert_eq!(fs::read(home.join("Conf")).unwrap(), b"Conf");
     }
 
     #[test]

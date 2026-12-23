@@ -529,6 +529,22 @@ fn copy_atomic(src: &Path, dst: &Path) -> Result<(), ExecError> {
     Ok(())
 }
 
+/// Whether `a` and `b` are one file under two names, such as names differing
+/// only in case on macOS and Windows, or paths through a linked directory.
+#[cfg(unix)]
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| fs::symlink_metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    id(a).is_some_and(|a| id(b) == Some(a))
+}
+
+/// Whether `a` and `b` are one file under two names, such as names differing
+/// only in case.
+#[cfg(not(unix))]
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
 fn tmp_sibling(dst: &Path) -> PathBuf {
     let mut name = dst.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".krypt-tmp-{}", std::process::id()));
