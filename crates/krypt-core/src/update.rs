@@ -523,14 +523,15 @@ fn ensure_no_overwrite(
                     // files is emptied and removed before the checkout.
                     entry.mode != gix::index::entry::Mode::COMMIT
                         && !holds_only(target, workdir, &tracked)
+                } else if is_tracked(rel, target) {
+                    false
                 } else {
                     // The same content loses nothing by being written.
-                    !is_tracked(rel, target)
-                        && !(meta.is_file()
-                            && std::fs::read(target).is_ok_and(|content| {
-                                repo.find_object(entry.id)
-                                    .is_ok_and(|blob| blob.data == content)
-                            }))
+                    !(meta.is_file()
+                        && std::fs::read(target).is_ok_and(|content| {
+                            repo.find_object(entry.id)
+                                .is_ok_and(|blob| blob.data == content)
+                        }))
                 }
             })
         };

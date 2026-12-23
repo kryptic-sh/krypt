@@ -437,11 +437,10 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?} failed");
 }
 
-/// The sandbox has no git identity, which the reflog entries `update` writes
-/// ask for.
-#[test]
-fn update_needs_no_git_identity() {
-    let env = Env::new();
+/// A repo `init` cloned, one commit behind its origin. No system config: it
+/// could lend an identity, or convert line ends for the clone and not for the
+/// update.
+fn behind_origin(env: &Env) -> PathBuf {
     env.create_xdg_dirs();
     let origin = env.path("origin");
     fs::create_dir_all(&origin).expect("create origin");
@@ -450,20 +449,53 @@ fn update_needs_no_git_identity() {
     git(&origin, &["add", ".krypt.toml"]);
     git(&origin, &["commit", "-qm", "initial"]);
     let url = format!("file://{}", origin.display());
-    let rp = repo_path(&env);
-    cmd(&env)
+    let rp = repo_path(env);
+    cmd(env)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["init", &url, "--repo-path", &rp.to_string_lossy()])
         .assert()
         .success();
     fs::write(origin.join("next"), "next").expect("write file");
     git(&origin, &["add", "next"]);
     git(&origin, &["commit", "-qm", "next"]);
+    rp
+}
 
-    cmd(&env)
+fn update_succeeds(env: &Env) {
+    cmd(env)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["update", "--skip-hooks"])
         .assert()
         .success();
+}
+
+/// The sandbox has no git identity, which the reflog entries `update` writes
+/// ask for.
+#[test]
+fn update_needs_no_git_identity() {
+    let env = Env::new();
+    let rp = behind_origin(&env);
+
+    update_succeeds(&env);
+
+    assert!(rp.join("next").exists(), "the new commit was checked out");
+}
+
+/// With `core.autocrlf`, the default of Git for Windows, a checkout's lines end
+/// in CRLF and its blobs' in LF, which is no change of the user's.
+#[test]
+fn update_accepts_a_checkout_with_crlf_line_ends() {
+    let env = Env::new();
+    fs::write(env.path(".gitconfig"), "[core]\n\tautocrlf = true\n").expect("write gitconfig");
+    let rp = behind_origin(&env);
+    let config = rp.join(".krypt.toml");
+    let content = fs::read(&config).expect("read config");
+    assert!(content.ends_with(b"\r\n"), "checked out with CRLF");
+    // Written again, so its timestamp no longer vouches for it.
+    fs::write(&config, content).expect("write config");
+
+    update_succeeds(&env);
+
     assert!(rp.join("next").exists(), "the new commit was checked out");
 }
 

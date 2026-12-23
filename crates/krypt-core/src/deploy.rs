@@ -418,7 +418,8 @@ fn unlink_entries(
     let mut to_forget: Vec<PathBuf> = Vec::new();
 
     for d in drift {
-        if !only(&d.dst) {
+        // An edited template is kept whatever `only` says, and counted.
+        if !only(&d.dst) && !d.is_local_edit() {
             continue;
         }
         let entry = manifest.entries.get(&d.dst);
@@ -1288,8 +1289,18 @@ prompts = []
         link(&opts(cfg_path.clone(), manifest_path.clone(), false)).unwrap();
         fs::write(&dst, b"name = me\n").unwrap();
 
-        for force in [false, true] {
-            let (u, l) = relink(&opts(cfg_path.clone(), manifest_path.clone(), force)).unwrap();
+        // One of the two platforms is not the host's, where nothing is pruned.
+        for (platform, force) in [
+            (Platform::Linux, false),
+            (Platform::Linux, true),
+            (Platform::Macos, false),
+            (Platform::Macos, true),
+        ] {
+            let dopts = DeployOpts {
+                platform: Some(platform),
+                ..opts(cfg_path.clone(), manifest_path.clone(), force)
+            };
+            let (u, l) = relink(&dopts).unwrap();
             assert_eq!(u.templates_kept, 1, "force = {force}");
             assert_eq!(u.drift_skipped, 0, "force = {force}");
             assert_eq!(u.removed, 0, "force = {force}");
@@ -2155,15 +2166,18 @@ dst = "${{HOME}}/a"
     #[test]
     fn a_config_deployed_to_home_does_not_make_home_a_repo() {
         let tmp = tempdir().unwrap();
-        let mut homes = vec![tmp.path().join("home")];
-        fs::create_dir(&homes[0]).unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
         #[cfg(unix)]
-        {
+        let homes = {
             let real = tmp.path().join("real-home");
             fs::create_dir(&real).unwrap();
-            homes.push(tmp.path().join("linked-home"));
-            std::os::unix::fs::symlink(real, &homes[1]).unwrap();
-        }
+            let linked = tmp.path().join("linked-home");
+            std::os::unix::fs::symlink(real, &linked).unwrap();
+            [home, linked]
+        };
+        #[cfg(not(unix))]
+        let homes = [home];
 
         for (n, home) in homes.iter().enumerate() {
             let repo = tmp.path().join(format!("repo{n}"));
