@@ -72,8 +72,8 @@ Lines from `fn` to the closing brace.
 Left whole, all under about 85 lines: `run_in_group_with`, `adopt_edits`,
 `eval_atom`, `write_gitconfig`, `interpolate_dollar_vars`, `dry_run_plan`,
 `run_section`, `setup_with_destinations_and_srcs`, `expand_includes_inner`,
-`deploy::link`, `plan_link`, `check_hooks`. The data-loss fixes may grow some of
-them, so measure again at slice 8.
+`deploy::link`, `plan_link`, `check_hooks`. The data-loss fixes may have grown
+some of them, so measure again at slice 8.
 
 ## Names
 
@@ -164,7 +164,7 @@ keys.
 **Panics on input.**
 
 - `Resolver::new` and `for_platform` call `std::env::vars`, which panics on a
-  variable that is not UTF-8 (in the backlog).
+  variable that is not UTF-8: use `vars_os`, or return an error.
 - `compute_time_to_empty` multiplies a sysfs value unchecked: `checked_mul`.
 - `doctor`'s `resolved_repo.unwrap()` becomes a `let … else`.
 - `RealRunner`'s two `lock().unwrap()` say why they cannot fail.
@@ -210,10 +210,10 @@ the old `setup` before it takes the name, slice 13 must be released before slice
 14 renames a config key, and slice 14 builds the enums before it renames a
 value.
 
-The data-loss fixes land first, from `fix/data-loss`, and are released as 0.8.1.
-The [backlog](../backlog.md) entries name the bugs. No slice of this plan starts
-before that release, although AGENTS.md puts a planned refactor before new work
-in its area: these bugs lose files.
+The data-loss fixes landed first, from `fix/data-loss`, and were released as
+0.8.1; its section of the changelog names the bugs. No slice of this plan was to
+start before that release, although AGENTS.md puts a planned refactor before new
+work in its area: those bugs lost files.
 
 ### Moves
 
@@ -239,8 +239,8 @@ becomes `x/mod.rs`, the style already used.
 One commit per function. Each is proven by putting the pieces back and comparing
 them with the old function, and by the tests of the area.
 
-6. `gix_ff_pull`. Needs a test of a real fast-forward; add it first if the 0.8.1
-   fixes did not bring one. The order of the ref move and the checkout stays.
+6. `gix_ff_pull`. The 0.8.1 fixes brought tests of a real fast-forward
+   (`a_fast_forward_*`). The order of the ref move and the checkout stays.
 7. `cmd_external`, `cmd_menu`, `cmd_deps`, `cmd_adopt`, `cmd_setup`, `doctor`.
    The output stays as it is, "menus" and "commands" wording included.
 8. `run_with_exec`, `execute_steps`, `builtin_var`, `install_deps`. The mock
@@ -307,7 +307,7 @@ Behaviour that changes gets a test seen to fail first.
   `battery.rs`, `adopt.rs`, `process.rs` and `manager.rs` are only checked by
   CI.
 - **Names in docs.** AGENTS.md names `config/schema.rs` and `e2e.rs`'s `cmd()`.
-  The backlog names `init.rs`, `update.rs`, `copy.rs`, `dispatch::run_in_group`
+  Backlog items name `init.rs`, `update.rs`, `copy.rs`, `dispatch::run_in_group`
   and `runner::RealProcessExec`. `README.md` lists the crates' modules.
 - **Log targets** follow modules. A `RUST_LOG` filter on a parent still matches.
 - **CI scope** selects by the `crates/` prefix, so new files are covered.
@@ -324,12 +324,11 @@ mock runner's call list unchanged for them.
 
 ## Order against other work
 
-- **Plan 01** waits only on its first release. Slice 10 edits `ci.yml`, as
-  closing plan 01 does; whichever lands second rebases.
-- **The `gix` upgrade** (pull request 84, and "Upgrade `gix` past 0.84" in the
-  backlog) rewrites error handling in `update.rs`, `init.rs` and `copy.rs`, and
-  does not build as it stands. Recommended: the 0.8.1 fixes and slices 4 and 5
-  first, then the upgrade, then slice 6.
+- **The `gix` upgrade** (pull request 84, and
+  [its backlog item](../backlog/gix-upgrade.md)) rewrites error handling in
+  `update.rs`, `init.rs` and `copy.rs`, and does not build as it stands.
+  Recommended: slices 4 and 5 first (the 0.8.1 fixes are in), then the upgrade,
+  then slice 6.
 - **`test/defender-rebuild`** adds one workflow file. No overlap.
 - **Backlog work** in moved files goes after the moves: styled output (the CLI),
   interactive steps (`runner`), the notify backend in dispatch.
