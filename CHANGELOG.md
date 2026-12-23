@@ -8,95 +8,185 @@ patch bumps.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-23
+
+**This release fixes cases in which krypt deleted or overwrote your files.
+Install 0.8.1 before you run krypt again.**
+
+### What to do
+
+"The repo krypt deploys from" is the one `krypt link` or `update` uses outside
+any checkout: usually the one `krypt init` recorded, or your only checkout.
+
+1. **Until 0.8.1 is installed, do not run:**
+   - `krypt relink`, or `krypt init --force`;
+   - `krypt link` or `update` from a second checkout; with the repo moved; with
+     an `include` or `src_glob` that matches nothing or cannot be read; with
+     adopted files that are not declared and tracked yet; or after renaming a
+     destination only in case or to another path to the same file;
+   - `krypt link`, `update` or `unlink` while a directory you deploy into is a
+     link into a repo;
+   - `krypt unlink` with adopted files that were never deployed;
+   - `krypt update` with untracked files in the repo, or `krypt setup` over a
+     file holding lines of your own;
+   - `krypt adopt` with uncommitted changes to sources in the repo, from a
+     checkout other than the one krypt deploys from, or after a `link` or
+     `update` that failed.
+2. **If you moved your repo and changed files in it,** run `krypt diff` before
+   the first `link` or `update`, and copy aside what it lists as `drifted`, and
+   any file the repo newly declares that already exists. That first run drops
+   the records of conflicting files, so `diff` no longer lists them.
+3. **If you ran `krypt adopt` from a checkout other than the repo krypt deploys
+   from,** read `git status` and `git diff` there first, and restore what you
+   did not change yourself: 0.8.0 may have deleted or overwritten sources
+   through a linked directory. Then commit and push, before the first `link`,
+   `update` or `relink`.
+4. **Files you imported with `krypt adopt` and have not deployed since:** 0.8.1
+   cannot recognise those that 0.8.0 or earlier imported. Before you run `link`,
+   `update`, `relink` or `unlink`, keep a copy of them, add their `[[link]]`,
+   and get it and the files, tracked, into the repo krypt deploys from: from
+   another checkout, commit and push them.
+5. **Then deploy.** If krypt deploys from its own clone and you work in another
+   checkout, run `krypt update`, not `krypt link`; otherwise run `krypt link` in
+   your checkout. After a move (step 2), `krypt link --force`, in the repo krypt
+   deploys from, then replaces what still conflicts with the repo's version,
+   once: it overwrites every conflict, a linked repo's own files included.
+6. **If files are already missing or changed,** see `Fixed`.
+7. **You are done** when `krypt link --dry-run`, in the repo krypt deploys from,
+   shows no `conflicts skipped`, and `would write` equals
+   `idempotent re-deploys` (a missing line means 0). A conflict that is left is
+   a file that differs from the repo's, often one you edited: take it in with
+   `krypt adopt <file>` (from another checkout, then commit, push and
+   `krypt update`), or leave it. `--force` overwrites it. If `adopt` answers
+   `repo already has …` or prints a `[[link]]` block, krypt has no record of the
+   file: merge the two by hand.
+
+### Changed
+
+What 0.8.0 did and this release refuses or holds back:
+
+- **`link`, `update` and `relink` delete nothing, and say why, while the config
+  may be missing entries you still want:** the deployed files came from another
+  repo that is still there, an `include` matches no file, or a `src_glob` they
+  came from matches none. Run krypt from the other repo, restore what is
+  missing, or remove the `include` or `[[link]]` you no longer want; an optional
+  `include` needs an empty file that matches it. If this repo replaces the other
+  one and is the one `krypt init` recorded, run `krypt update`: it holds that
+  one run, and later runs prune, so first copy or declare what you want to keep.
+  `LinkReport::pruned_kept` counts held destinations too.
+- **`link`, `update` and `relink` leave on disk the files of a repo that the
+  manifest records and that has since been moved or deleted**, and one that
+  differs from what the current repo declares is a conflict. **`krypt unlink`
+  still deletes those you have not edited**, perhaps the only copies. If you
+  moved your repo and changed files in it, follow steps 2 and 5 of `What to do`.
+- **A destination whose `src` is an absolute path outside the repo is no longer
+  pruned** when you drop it from the config: delete it yourself.
+- **A directory that a `src_glob` or `include` cannot read is an error.** In a
+  git repository, a `src_glob` still skips one that holds no tracked file.
+- **`krypt update` stops at untracked files in its way** (see `Fixed`).
+- **`krypt adopt` adopts nothing, and says why,** for a source edited in the
+  repo since the deploy; for a file the manifest records with a source in
+  another checkout, as a `link` run there can leave it; or, outside the recorded
+  repo, for a file that is its own source through a linked directory. For the
+  last two, pass `--repo-path` with the repo it was deployed from.
+- **`unlink`, with `--force` or not, and `relink` without it, remove neither** a
+  file `krypt adopt` imported that no deploy has written yet, nor a repo's own
+  file reached through a linked directory. `link --force` and `relink --force`
+  still overwrite both with a source that differs.
+
 ### Fixed
 
-- **`krypt relink` no longer removes deployed files before it knows it can write
-  them again.** It unlinked everything first and only then read `.krypt.toml`,
-  so a syntax error, an unknown `${VAR}`, a missing source or no config at all
-  left your files deleted, edited ones included with `--force`. It now loads the
-  config, plans, and opens every source it will copy before it removes anything.
-- **A directory krypt cannot read is now an error, not an empty match.** A
-  `src_glob` or `include` skipped it silently, so `link` and `update` then
-  pruned the files deployed from it. A `src_glob` in a git repository still
-  skips one that holds no tracked file.
-- **`include` patterns are found in a repo whose path contains `[`, `*` or
-  `?`.** They matched nothing there, so `link` and `update` pruned every file
-  the included configs had declared.
-- **`link`, `update` and `relink` delete nothing when the config may be missing
-  entries you still want.** They deploy, warn and keep every other deployed file
-  while the files came from another repo that is still there (running
-  `krypt link` in a second checkout used to delete whatever it did not declare),
-  while an `include` matches no file, or while a `src_glob` they came from
-  matches none (a renamed file or directory used to delete everything it had
-  declared). To let the prune run, move the old repo away, or fix or remove the
-  include or `[[link]]` entry. An include that is meant to be optional needs an
-  empty file that matches it. `krypt update` takes over from another checkout:
-  it holds that one run, records the configured repo, and prunes from the next.
-  `LinkReport::pruned_kept` counts held destinations too. An absolute `src`
-  outside the repo is deployed as before, but its destination is no longer
-  pruned when you drop it from the config: delete it yourself.
-- **A repo that is gone no longer takes its deployed files with it.** Files
-  deployed from a repo that has since been moved or deleted may be the only
-  copies, so krypt stops tracking them: one that another repo does not declare
-  stays on disk, and one that it declares with other content is a conflict. If
-  you moved your repo and changed files in it at the same time, run
-  `krypt link --force` once.
-- **The manifest records the repo by its absolute path.** `krypt link` run
-  inside the repo recorded an empty one. The first deploy over such a manifest
-  records the path and, if anything would be pruned, deletes nothing and says
-  so; the next one prunes.
+- **`krypt relink` no longer removes deployed files before it has loaded the
+  config and opened every source** (since 0.1.0). A syntax error, an unknown
+  `${VAR}`, a missing source or no config left them deleted. Fix the config and
+  run `krypt link` to restore them; edits that `relink --force` removed are
+  lost. A write that fails later still leaves files missing until its cause is
+  fixed.
+- **Pruning no longer deletes files whose entries only look removed** (since
+  0.4.4): after `link` or `update` from another checkout or a moved repo, with
+  an `include` or `src_glob` that matched nothing, with a directory that could
+  not be read, or with `include` patterns in a repo whose path contains `[`, `*`
+  or `?`. `relink` from another checkout did the same (since 0.1.0). Only files
+  still as krypt had written them were deleted.
+  - To tell: the run printed `pruned: N (removed …)`. With 0.8.1,
+    `krypt link --dry-run` in the repo that declares the files writes nothing,
+    and `would write` minus `idempotent re-deploys` counts those missing from
+    disk (no `idempotent re-deploys` line means 0).
+  - To restore: make sure the repo krypt deploys from declares them, and run
+    `krypt link` there, or commit and push the change from your checkout and run
+    `krypt update`. If the repo that had their sources is gone, they are only in
+    whatever copy of it you have.
 - **`krypt relink --platform` for another platform removes only what it writes
-  again.** It unlinked every deployed file first, although `link` never prunes
-  under `--platform`. Such a run no longer changes which repo the manifest
-  records, either.
-- **Renaming a destination only in case no longer deletes it** (macOS and
-  Windows). `link` wrote the new name, then pruned the old one, which is the
-  same file.
+  again** (since 0.1.0). It removed every deployed file first; `krypt link`
+  restores them.
+- **Renaming a destination no longer deletes it** when the new name is the same
+  file: only the case differs (macOS, Windows), or the path leads there through
+  a linked directory (any system; since 0.4.4). Run `krypt link` again to
+  restore it.
 - **A file `krypt adopt` imported is no longer deleted or overwritten before it
-  is deployed.** The next `link` or `update` pruned it from your home directory
-  when no `[[link]]` produced it yet (or, under a `src_glob`, it was not yet
-  tracked by git), leaving only the untracked copy in the repo. `link`, `relink`
-  and `unlink` now keep it until a deploy writes it, `--force` or not, and no
-  deploy without `--force` writes over it while it differs from its source.
-  Files adopted with 0.8.0 or earlier are not marked: add their `[[link]]`, and
-  `git add` what a `src_glob` covers, before you next run `link` or `update`.
-  krypt 0.8.0 ignores the mark, so downgrading brings the old behaviour back.
-  Library users can read the mark with `ManifestEntry::is_never_deployed`.
-- **`relink`, `unlink` and the prune no longer delete the repo's own files
-  through a linked directory.** With `~/.config/nvim` a symlink into the repo, a
-  deployed file and its source are one file, and removing it removed the source.
-  The same holds for a directory linked into any checkout with a `.krypt.toml`:
-  krypt removes nothing there, and writes over a file in it only when it still
-  holds what this repo deployed or already has the new content, or with
-  `--force`. A file deployed from another checkout that has since lost its
-  source is neither written over nor pruned.
-- **`krypt init --force` no longer deletes the old repo.** It removed the
-  directory before cloning, so being offline or a mistyped URL lost it, with
-  every unpushed commit and uncommitted or untracked file. It now clones first,
-  then moves the old directory aside to `<repo>.old` (`.old.1` and so on) and
-  says where it is; delete it yourself. A failed clone changes nothing.
+  is deployed.** `unlink` and `relink` removed it (since 0.1.0), and so did a
+  `link` or `update` in which no `[[link]]` produced it (since 0.4.4). The copy
+  `adopt` made is in the repo, untracked unless you added it: look in
+  `git status` and copy it back. A deploy now overwrites such a file with a
+  differing source only with `--force`. Downgrading to 0.8.0 brings the old
+  behaviour back. Library users can ask `ManifestEntry::is_never_deployed`.
+- **krypt no longer deletes a repo's own files through a linked directory**,
+  such as `~/.config/nvim` linked into the recorded repo or another checkout
+  with a `.krypt.toml`, **nor, without `--force`, writes over uncommitted work
+  there**, except edits that `adopt` in 0.8.0 or earlier took in there, which
+  count as deployed (step 3 of `What to do`). `relink` and `unlink` (since
+  0.1.0) and pruning (since 0.4.4) removed the sources, and deploying another
+  repo wrote over them. `git status` and `git diff` in the linked repo show what
+  was deleted or changed. `git restore <file>` brings back the last commit's
+  version and discards what is there now, so read the diff first. Uncommitted
+  changes that were lost cannot be restored.
+- **`krypt init --force` no longer deletes the old repo** (since 0.1.0). It
+  removed it before cloning, with every unpushed commit and uncommitted or
+  untracked file; those are lost unless you have another copy. It now clones
+  first, then moves the old directory aside to `<repo>.old` (`.old.1` and so on)
+  for you to delete. A failed clone changes nothing.
+- **`krypt update` no longer overwrites untracked files in the repo** (since
+  0.1.0), such as one `krypt adopt` imported and you had not committed. krypt
+  kept no copy. It now names each file in the way and stops before changing the
+  branch or the working tree, unless the content is the same. It also stops at
+  an untracked file or directory the checkout could not write past, which it
+  used to report as updated, and replaces a tracked directory that a new commit
+  turns into a file.
+- **`krypt setup` no longer drops what only this machine has** (since 0.1.0).
+  The `gitconfig` writer dropped comments, blank lines and keys with no value,
+  the `env` writer every line it was not writing, and `generic_template`
+  replaced the whole file, all with no copy kept. `gitconfig` and `env` now
+  change only the lines of your answers (an `env` question left empty or skipped
+  by `requires` loses its line). `generic_template` still replaces the file.
+  Every writer now first copies a file it changes to `<file>.krypt-bak`
+  (`.krypt-bak.1` and so on), keeping its mode.
+- **`krypt adopt` no longer overwrites a source you edited in the repo** with
+  the deployed file (since 0.1.0, then as `adopt-edits`). A source that changed
+  since the deploy and differs is skipped with a warning: merge the two by hand.
+  Committed changes that were overwritten are still in git; uncommitted ones are
+  lost.
+- **`krypt adopt` from a checkout krypt does not deploy from no longer counts
+  the edit as deployed** (since 0.1.0, then as `adopt-edits`). The next `link`
+  or `update` from the recorded repo wrote its own source over the file, so the
+  edit was left only in your checkout: look for it there. With a directory
+  linked into that checkout, the deploy wrote over the edit itself. The edit is
+  now copied, but the file stays counted as edited, and `link` and `update`
+  report a conflict until the recorded repo has it: commit and push it from your
+  checkout, then run `krypt update`. Edits that 0.8.0 or earlier adopted still
+  count as deployed: see step 3 of `What to do`.
+- **A deploy that fails halfway records what it wrote** (since 0.1.0). The
+  manifest kept the old records, so a later `krypt adopt` could copy a file that
+  run had deployed over a source you had edited since; uncommitted changes there
+  cannot be restored. After such a failure on 0.8.0, or one in which the
+  manifest could not be saved (a full disk, say) or krypt was killed, run
+  `krypt link` before you `adopt`. A failed copy now removes its temporary file.
+- **The manifest records the repo by its absolute path.** `krypt link` run
+  inside the repo recorded an empty one, and with a relative `--config` a
+  relative one. The first deploy over such a manifest records the path and, if
+  anything would be pruned, deletes nothing; **the next one prunes**, so before
+  it, copy or declare what you want to keep of files that another repo deployed.
 - **`krypt update` works on a machine with no git identity.** It failed unless
   `user.name` and `user.email` were set.
-- **`krypt update` no longer overwrites untracked files in the repo.** A new
-  commit that adds a path you already have there, such as a file `krypt adopt`
-  imported and you had not committed, replaced it with no copy left. `update`
-  now names each one and stops before it changes the branch or any file, unless
-  the content is the same. It stops the same way for an untracked file or
-  directory that the checkout could not write past, which it used to report as
-  updated, and a tracked directory that a new commit turns into a file is
-  replaced.
-- **`krypt setup` no longer drops what only this machine has.** The `gitconfig`
-  writer keeps comments, blank lines and keys with no value, and the `env`
-  writer keeps every line but the `export` lines it sets, or removes for a
-  question you leave empty or that `requires` skips. Every writer,
-  `generic_template` included, copies a file whose content it changes to
-  `<file>.krypt-bak` (`.krypt-bak.1` and so on, never over an earlier one) and
-  keeps the file's mode.
-- **`krypt adopt` no longer overwrites a source you edited in the repo.** Taking
-  in a deployed file's edits copied it over the source without looking, so
-  uncommitted changes there were lost. A source that changed since the deploy
-  and differs from the deployed file is now skipped with a warning: merge the
-  two by hand.
 
 ## [0.8.0] - 2026-12-23
 
