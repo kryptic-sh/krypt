@@ -4,7 +4,8 @@
 //! transport), fast-forward-advances the local branch, updates the working
 //! tree, then re-runs `link` to deploy any new files.
 //!
-//! A dirty working tree is refused with [`UpdateError::DirtyWorkingTree`].
+//! A dirty working tree is refused with [`UpdateError::DirtyWorkingTree`], and
+//! so are untracked files in the way of what the new commits write.
 //! Auto-stash waits on stash support in upstream gix (kryptic-sh/krypt#44).
 //!
 //! # HTTPS-only note
@@ -18,11 +19,13 @@
 // The variants are already as compact as the upstream types allow.
 #![allow(clippy::result_large_err)]
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
+use crate::copy::same_file;
 use crate::deploy::{DeployError, DeployOpts, LinkReport, link_for_update};
 use crate::runner::RunnerError;
 use crate::tool_config::{ToolConfig, ToolConfigError};
@@ -43,10 +46,12 @@ pub enum UpdateError {
     #[error("loading tool config: {0}")]
     ToolConfig(#[from] ToolConfigError),
 
-    /// The working tree has uncommitted changes.
+    /// The working tree has uncommitted changes, or untracked files in the way
+    /// of what the new commits write.
     #[error(
-        "working tree has uncommitted changes — \
-         commit or discard them and re-run `krypt update`"
+        "working tree has uncommitted changes, or untracked files in the update's way \
+         (each is named in a warning); they were left as they are: commit, move or discard them \
+         and re-run `krypt update`"
     )]
     DirtyWorkingTree,
 
@@ -194,7 +199,8 @@ pub struct UpdateReport {
 /// Pull the dotfiles repo and re-deploy.
 ///
 /// Fails with [`UpdateError::DirtyWorkingTree`] when the repo has uncommitted
-/// changes, also under `dry_run`.
+/// changes, also under `dry_run`, or untracked files in the way of the new
+/// commits.
 pub fn update(opts: &UpdateOpts) -> Result<UpdateReport, UpdateError> {
     let tool_cfg = ToolConfig::load(&opts.tool_config_path)?.ok_or_else(|| {
         UpdateError::ToolConfigMissing {
@@ -271,7 +277,9 @@ pub fn update(opts: &UpdateOpts) -> Result<UpdateReport, UpdateError> {
 ///    and update `refs/remotes/origin/<branch>`.
 /// 3. Confirm `merge_base(HEAD, remote_tracking) == HEAD` — i.e. remote is
 ///    strictly ahead (fast-forward safe).
-/// 4. Advance the local branch ref and check out the new tree.
+/// 4. Refuse if the checkout would write over an untracked file, or could not
+///    write a path.
+/// 5. Advance the local branch ref and check out the new tree.
 fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
     // ── 1. Dirty check ───────────────────────────────────────────────────────
     let mut repo = ensure_clean(repo_path)?;
@@ -349,7 +357,31 @@ fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
         return Err(UpdateError::NotFastForward);
     }
 
-    // ── 6. Advance the local branch ref ──────────────────────────────────────
+    // ── 6. Build the new index, and refuse to overwrite untracked files ──────
+    let new_commit = repo
+        .find_object(new_oid)
+        .map_err(|_| UpdateError::DetachedHead)?;
+    let new_tree = new_commit
+        .peel_to_tree()
+        .map_err(|_| UpdateError::DetachedHead)?;
+    let new_tree_id = new_tree.id;
+
+    // Build new index from new tree (high-level helper on Repository).
+    let mut new_index = repo
+        .index_from_tree(new_tree_id.as_ref())
+        .map_err(UpdateError::IndexFromTree)?;
+
+    // Load the previous index, while HEAD still names its commit.
+    let old_index = repo
+        .index_or_load_from_head()
+        .map_err(|_| UpdateError::DetachedHead)?;
+
+    // Clone the workdir path so it doesn't borrow `repo` across the checkout.
+    let workdir = repo.workdir().ok_or(UpdateError::DetachedHead)?.to_owned();
+
+    ensure_no_overwrite(&repo, &workdir, &old_index, &new_index)?;
+
+    // ── 7. Advance the local branch ref ──────────────────────────────────────
     use gix::refs::{
         Target,
         transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog},
@@ -370,27 +402,14 @@ fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
     })
     .map_err(UpdateError::RefEdit)?;
 
-    // ── 7. Update the working tree to match the new commit ───────────────────
+    // ── 8. Update the working tree to match the new commit ───────────────────
     //
     // The working tree is guaranteed clean (step 1), so rebuilding the index
     // from the new tree and checking out is equivalent to `git reset --hard`.
     // Files removed from the new tree must be explicitly unlinked: we compare
     // the old and new indices and delete anything that disappeared.
     {
-        let new_commit = repo
-            .find_object(new_oid)
-            .map_err(|_| UpdateError::DetachedHead)?;
-        let new_tree = new_commit
-            .peel_to_tree()
-            .map_err(|_| UpdateError::DetachedHead)?;
-        let new_tree_id = new_tree.id;
-
-        // Build new index from new tree (high-level helper on Repository).
-        let mut new_index = repo
-            .index_from_tree(new_tree_id.as_ref())
-            .map_err(UpdateError::IndexFromTree)?;
-
-        let new_paths: std::collections::HashSet<Vec<u8>> = new_index
+        let new_paths: HashSet<Vec<u8>> = new_index
             .entries()
             .iter()
             .map(|e| {
@@ -399,20 +418,20 @@ fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
             })
             .collect();
 
-        // Load the previous index to discover deleted files.
-        let old_index = repo
-            .index_or_load_from_head()
-            .map_err(|_| UpdateError::DetachedHead)?;
-
-        // Clone the workdir path so it doesn't borrow `repo` across the block.
-        let workdir = repo.workdir().ok_or(UpdateError::DetachedHead)?.to_owned();
-
         for entry in old_index.entries() {
             let rel: &[u8] = entry.path(&old_index);
             if !new_paths.contains(rel)
                 && let Ok(rel_str) = std::str::from_utf8(rel)
             {
-                let _ = std::fs::remove_file(workdir.join(std::path::Path::new(rel_str)));
+                let file = workdir.join(std::path::Path::new(rel_str));
+                let _ = std::fs::remove_file(&file);
+                // git keeps no empty directory, and one would stand where the
+                // new tree may have a file.
+                for dir in file.ancestors().skip(1).take_while(|dir| *dir != workdir) {
+                    if std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                }
             }
         }
 
@@ -445,6 +464,116 @@ fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
     }
 
     Ok(true)
+}
+
+/// Fail with [`UpdateError::DirtyWorkingTree`] if checking out `new_index`
+/// would write over a file git does not track, or could not write a path: gix
+/// truncates whatever file is there, and an untracked one has no other copy. A
+/// path it cannot write it only records, and reports success.
+fn ensure_no_overwrite(
+    repo: &gix::Repository,
+    workdir: &Path,
+    old_index: &gix::index::State,
+    new_index: &gix::index::State,
+) -> Result<(), UpdateError> {
+    let on_disk = |rel: &[u8]| {
+        gix::path::try_from_byte_slice(rel)
+            .ok()
+            .map(|rel| workdir.join(rel))
+    };
+    let tracked: HashSet<&[u8]> = old_index
+        .entries()
+        .iter()
+        .map(|e| {
+            let p: &[u8] = e.path(old_index);
+            p
+        })
+        .collect();
+    // A case-only rename on macOS and Windows: what is there is tracked.
+    let is_tracked = |rel: &[u8], target: &Path| {
+        tracked.contains(rel)
+            || tracked
+                .iter()
+                .copied()
+                .filter_map(on_disk)
+                .any(|old| same_file(&old, target))
+    };
+
+    let mut refused = false;
+    for entry in new_index.entries() {
+        let rel: &[u8] = entry.path(new_index);
+        // An untracked file where the new tree needs a directory.
+        let blocking = rel
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'/')
+            .filter_map(|(end, _)| Some((&rel[..end], on_disk(&rel[..end])?)))
+            .find(|(parent, target)| {
+                target.symlink_metadata().is_ok_and(|m| !m.is_dir()) && !is_tracked(parent, target)
+            });
+        let in_the_way = if let Some((_, target)) = blocking {
+            Some(target)
+        } else {
+            on_disk(rel).filter(|target| {
+                let Ok(meta) = target.symlink_metadata() else {
+                    return false;
+                };
+                if meta.is_dir() {
+                    // A submodule is a directory. One holding only tracked
+                    // files is emptied and removed before the checkout.
+                    entry.mode != gix::index::entry::Mode::COMMIT
+                        && !holds_only(target, workdir, &tracked)
+                } else {
+                    // The same content loses nothing by being written.
+                    !is_tracked(rel, target)
+                        && !(meta.is_file()
+                            && std::fs::read(target).is_ok_and(|content| {
+                                repo.find_object(entry.id)
+                                    .is_ok_and(|blob| blob.data == content)
+                            }))
+                }
+            })
+        };
+        if let Some(target) = in_the_way {
+            tracing::warn!("untracked {} is in the way of the update", target.display());
+            refused = true;
+        }
+    }
+    if refused {
+        return Err(UpdateError::DirtyWorkingTree);
+    }
+    Ok(())
+}
+
+/// Whether `dir` holds files, and none but those in `tracked`, which lists them
+/// by their path below `workdir`.
+fn holds_only(dir: &Path, workdir: &Path, tracked: &HashSet<&[u8]>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut any = false;
+    for entry in entries {
+        let Ok(path) = entry.map(|e| e.path()) else {
+            return false;
+        };
+        any = true;
+        let known = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            holds_only(&path, workdir, tracked)
+        } else {
+            path.strip_prefix(workdir)
+                .ok()
+                .and_then(|rel| gix::path::try_into_bstr(rel).ok())
+                .is_some_and(|rel| {
+                    let rel = gix::path::to_unix_separators_on_windows(rel);
+                    let rel: &[u8] = &rel;
+                    tracked.contains(rel)
+                })
+        };
+        if !known {
+            return false;
+        }
+    }
+    any
 }
 
 /// Open the repo and fail with [`UpdateError::DirtyWorkingTree`] if it has
@@ -515,26 +644,37 @@ mod tests {
         "Test <test@test.test> 0 +0000"
     }
 
+    /// Write a tree of `files`, whose names may hold `/`.
+    fn write_tree(repo: &gix::Repository, files: &[(&str, &[u8])]) -> gix::hash::ObjectId {
+        let mut dirs: std::collections::BTreeMap<&str, Vec<(&str, &[u8])>> = Default::default();
+        let mut entries = Vec::new();
+        for &(name, content) in files {
+            if let Some((dir, rest)) = name.split_once('/') {
+                dirs.entry(dir).or_default().push((rest, content));
+                continue;
+            }
+            entries.push(gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: name.into(),
+                oid: repo.write_blob(content).expect("write blob").detach(),
+            });
+        }
+        for (dir, files) in dirs {
+            entries.push(gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Tree.into(),
+                filename: dir.into(),
+                oid: write_tree(repo, &files),
+            });
+        }
+        entries.sort();
+
+        let tree = gix::objs::Tree { entries };
+        repo.write_object(&tree).expect("write tree").detach()
+    }
+
     /// Write a commit directly via gix's high-level `commit_as` API.
     fn write_commit(repo: &gix::Repository, message: &str, files: &[(&str, &[u8])]) {
-        // Build and write blob objects, then build tree.
-        let mut tree_entries: Vec<gix::objs::tree::Entry> = files
-            .iter()
-            .map(|(name, content)| {
-                let blob_id = repo.write_blob(content).expect("write blob").detach();
-                gix::objs::tree::Entry {
-                    mode: gix::objs::tree::EntryKind::Blob.into(),
-                    filename: (*name).into(),
-                    oid: blob_id,
-                }
-            })
-            .collect();
-        tree_entries.sort_by(|a, b| a.filename.cmp(&b.filename));
-
-        let tree = gix::objs::Tree {
-            entries: tree_entries,
-        };
-        let tree_id = repo.write_object(&tree).expect("write tree").detach();
+        let tree_id = write_tree(repo, files);
 
         let sig = gix::actor::SignatureRef::from_bytes(test_sig_raw().as_bytes())
             .expect("valid test sig");
@@ -663,6 +803,127 @@ mod tests {
             fs::read(local.path().join("tracked.txt")).unwrap(),
             b"modified"
         );
+    }
+
+    /// A real fast-forward. It needs `git-upload-pack` on `PATH`.
+    #[test]
+    fn a_fast_forward_writes_over_no_untracked_file() {
+        let tmp = tempdir().unwrap();
+        let origin_dir = tmp.path().join("origin");
+        let origin = gix::init(&origin_dir).expect("gix::init origin");
+        write_commit(
+            &origin,
+            "initial",
+            &[
+                (".krypt.toml", b"[meta]"),
+                ("changed", b"1"),
+                ("removed", b"r"),
+            ],
+        );
+        let local = tmp.path().join("local");
+        let tc_path = tmp.path().join("config.toml");
+        crate::init::init(&crate::init::InitOpts {
+            url: Some(format!("file://{}", origin_dir.display())),
+            repo_path: local.clone(),
+            tool_config_path: tc_path.clone(),
+            bare: false,
+            force: false,
+        })
+        .unwrap();
+        write_commit(
+            &origin,
+            "next",
+            &[
+                (".krypt.toml", b"[meta]"),
+                ("added", b"new"),
+                ("changed", b"2"),
+            ],
+        );
+        let opts = UpdateOpts {
+            tool_config_path: tc_path,
+            config_path: None,
+            manifest_path: tmp.path().join("manifest.json"),
+            dry_run: false,
+            skip_hooks: true,
+            force: false,
+        };
+        let read = |name: &str| fs::read(local.join(name)).unwrap();
+
+        fs::write(local.join("added"), b"mine").unwrap();
+        let err = update(&opts).unwrap_err();
+        assert!(matches!(err, UpdateError::DirtyWorkingTree), "{err:?}");
+        assert_eq!(read("added"), b"mine");
+        assert_eq!(read("changed"), b"1", "nothing was checked out");
+
+        // The same content loses nothing by being written.
+        fs::write(local.join("added"), b"new").unwrap();
+        assert!(update(&opts).unwrap().pulled);
+        assert_eq!(read("changed"), b"2");
+        assert_eq!(read("added"), b"new");
+        assert!(!local.join("removed").exists());
+    }
+
+    /// The checkout only records a path it cannot write, and reports success.
+    #[test]
+    fn a_fast_forward_stops_where_it_could_not_write() {
+        let tmp = tempdir().unwrap();
+        let origin_dir = tmp.path().join("origin");
+        let origin = gix::init(&origin_dir).expect("gix::init origin");
+        write_commit(
+            &origin,
+            "initial",
+            &[(".krypt.toml", b"[meta]"), ("was-dir/old", b"o")],
+        );
+        let local = tmp.path().join("local");
+        let tc_path = tmp.path().join("config.toml");
+        crate::init::init(&crate::init::InitOpts {
+            url: Some(format!("file://{}", origin_dir.display())),
+            repo_path: local.clone(),
+            tool_config_path: tc_path.clone(),
+            bare: false,
+            force: false,
+        })
+        .unwrap();
+        write_commit(
+            &origin,
+            "next",
+            &[
+                (".krypt.toml", b"[meta]"),
+                ("file", b"f"),
+                ("sub/new", b"n"),
+                ("was-dir", b"now a file"),
+            ],
+        );
+        let opts = UpdateOpts {
+            tool_config_path: tc_path,
+            config_path: None,
+            manifest_path: tmp.path().join("manifest.json"),
+            dry_run: false,
+            skip_hooks: true,
+            force: false,
+        };
+        let refused = |what: &str| {
+            let err = update(&opts).unwrap_err();
+            assert!(
+                matches!(err, UpdateError::DirtyWorkingTree),
+                "{what}: {err:?}"
+            );
+        };
+
+        fs::create_dir(local.join("file")).unwrap();
+        fs::write(local.join("file/mine"), b"mine").unwrap();
+        refused("a directory where a file goes");
+        fs::remove_file(local.join("file/mine")).unwrap();
+        fs::remove_dir(local.join("file")).unwrap();
+
+        fs::write(local.join("sub"), b"mine").unwrap();
+        refused("a file where a directory goes");
+        fs::remove_file(local.join("sub")).unwrap();
+
+        // A directory of tracked files gives way to the file that replaces it.
+        assert!(update(&opts).unwrap().pulled);
+        assert_eq!(fs::read(local.join("was-dir")).unwrap(), b"now a file");
+        assert_eq!(fs::read(local.join("sub/new")).unwrap(), b"n");
     }
 
     #[test]

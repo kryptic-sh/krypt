@@ -164,8 +164,9 @@ enum Command {
     /// Reads the tool config to find the repo, fast-forward-pulls it via gix
     /// (HTTPS only — no SSH; see `krypt init --help`), then re-runs `link`.
     ///
-    /// Refuses to run while the repo has uncommitted changes: commit or
-    /// discard them first.
+    /// Refuses to run while the repo has uncommitted changes, or untracked
+    /// files in the way of what the new commits write: commit, move or discard
+    /// them first.
     Update(UpdateArgs),
 
     /// Copy files from their deployed location into the dotfiles repo.

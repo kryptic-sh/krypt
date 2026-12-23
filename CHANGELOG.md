@@ -77,6 +77,14 @@ patch bumps.
   says where it is; delete it yourself. A failed clone changes nothing.
 - **`krypt update` works on a machine with no git identity.** It failed unless
   `user.name` and `user.email` were set.
+- **`krypt update` no longer overwrites untracked files in the repo.** A new
+  commit that adds a path you already have there, such as a file `krypt adopt`
+  imported and you had not committed, replaced it with no copy left. `update`
+  now names each one and stops before it changes the branch or any file, unless
+  the content is the same. It stops the same way for an untracked file or
+  directory that the checkout could not write past, which it used to report as
+  updated, and a tracked directory that a new commit turns into a file is
+  replaced.
 
 ## [0.8.0] - 2026-12-23
 
