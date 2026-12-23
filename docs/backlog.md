@@ -214,15 +214,10 @@ since logging a battery reading only works on Linux.
   so a repo file marked read-only may deploy once and then fail on every later
   `link`. Inferred from the code; not reproduced.
 
-- **The release through the shared actions is unverified.** `ci.yml` now
-  releases through kryptic-sh/actions (`github-release`, `crates-publish`,
-  `aur-bin`, `brew-tap`, `scoop-bucket`), and the checks run on `rust-checks`.
-  None of it has run on a tag: the next tag is the first real publish, and the
-  run's `tag-release status` job is its verdict. Before it, only the `main`
-  rehearsal (`rehearse-release`) exercises these actions. Its package-channel
-  dry runs happen only while the current version's release exists, so the bump
-  commit's own run skips them.
-
+- **Close phase 01.** v0.8.0 went out through the shared actions (run
+  51203300281), so delete `docs/plan/01-shared-actions.md`, mark its line in the
+  index done, and drop the pointer to it in the header comment of `ci.yml`.
+- **The publish secrets move to the `release` environment.**
   `CARGO_REGISTRY_TOKEN`, `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY` are
   organisation secrets today. The jobs that read them run in the `release`
   environment, which only `v*` tags may deploy to; the owner moves each secret
