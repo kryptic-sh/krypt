@@ -62,6 +62,14 @@ patch bumps.
   `git add` what a `src_glob` covers, before you next run `link` or `update`.
   krypt 0.8.0 ignores the mark, so downgrading brings the old behaviour back.
   Library users can read the mark with `ManifestEntry::is_never_deployed`.
+- **`relink`, `unlink` and the prune no longer delete the repo's own files
+  through a linked directory.** With `~/.config/nvim` a symlink into the repo, a
+  deployed file and its source are one file, and removing it removed the source.
+  The same holds for a directory linked into any checkout with a `.krypt.toml`:
+  krypt removes nothing there, and writes over a file in it only when it still
+  holds what this repo deployed or already has the new content, or with
+  `--force`. A file deployed from another checkout that has since lost its
+  source is neither written over nor pruned.
 
 ## [0.8.0] - 2026-12-23
 

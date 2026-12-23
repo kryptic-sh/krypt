@@ -50,6 +50,10 @@
 //! A file `adopt` imported that no deploy has written since
 //! ([`ManifestEntry::is_never_deployed`]) is never removed by any of the three,
 //! and is overwritten only with `force` or with the content it already has.
+//!
+//! What any of them may do with a recorded file depends on whose it is, which
+//! `Owner` decides: in particular a repo's own source, reached through a linked
+//! directory, is never removed.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -58,7 +62,7 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::config::{Config, ConfigError};
+use crate::config::{CONFIG_FILE, Config, ConfigError};
 use crate::copy::{
     Action, EntryKind, ExecError, ExecOpts, Plan, PlanError, Report, execute as execute_plan, plan,
     same_file,
@@ -242,12 +246,14 @@ fn prepare(opts: &DeployOpts, updating: Option<&Path>) -> Result<Prepared, Deplo
     // Another repo's manifest stays its own, and a `--platform` run, which
     // prunes nothing, leaves the path for a later run to decide on.
     let keep_path = foreign || !host;
-    // With the repo they came from gone, the records prove nothing.
-    let not_ours = if pruning == Pruning::Forget {
-        manifest.entries.keys().cloned().collect()
-    } else {
-        HashSet::new()
-    };
+    // A file whose record a deploy from here cannot go by is a conflict unless
+    // it already has the content.
+    let not_ours: HashSet<PathBuf> = manifest
+        .entries
+        .values()
+        .filter(|e| !may_write(&manifest, e, &recorded_root))
+        .map(|e| e.dst.clone())
+        .collect();
 
     Ok(Prepared {
         repo_root,
@@ -271,6 +277,9 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
         keep_path,
         not_ours,
     } = prepared;
+    // Taking the manifest over, what it cannot go by is dropped: the new path
+    // would vouch for it.
+    let taking_over = !keep_path && !same_dir(&manifest.repo_path, &recorded_root);
     if !keep_path {
         manifest.repo_path.clone_from(&recorded_root);
     }
@@ -295,12 +304,19 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
     for a in &narrowed.actions {
         if let Action::Conflict { dst, .. } = a {
             conflicts_skipped += 1;
-            if manifest.entries.get(dst).is_some_and(is_users_own) {
-                tracing::warn!(
+            let entry = manifest.entries.get(dst);
+            match entry.map(|e| owner(&manifest, e, &recorded_root)) {
+                Some(Owner::User) => tracing::warn!(
                     "keeping {}: adopted, never deployed, and not the same as its source. Run \
                      `krypt link --force` to overwrite it with the repo's version",
                     dst.display()
-                );
+                ),
+                Some(Owner::Repo) => tracing::warn!(
+                    "keeping {}: it is a repo's own file, reached through a link, and \
+                     `--force` would change that repo",
+                    dst.display()
+                ),
+                _ => {}
             }
         }
     }
@@ -322,7 +338,7 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
 
     if !opts.dry_run {
         // What is written again is recorded again below.
-        if !keep_path {
+        if taking_over {
             for dst in &not_ours {
                 manifest.forget(dst);
             }
@@ -389,18 +405,30 @@ fn unlink_entries(
     let mut report = UnlinkReport::default();
     let drift = detect_drift(manifest);
     let mut to_forget: Vec<PathBuf> = Vec::new();
+    let config_dir = opts.config_path.parent().unwrap_or(Path::new(""));
+    let root = absolute_root(config_dir)?;
 
     for d in drift {
         if !only(&d.dst) {
             continue;
         }
-        let users_own = manifest.entries.get(&d.dst).is_some_and(is_users_own);
-        if users_own {
-            tracing::warn!(
-                "keeping {}: adopted, and never deployed from the repo",
-                d.dst.display()
-            );
-            continue;
+        let entry = manifest.entries.get(&d.dst);
+        match entry.map(|e| owner(manifest, e, &root)) {
+            Some(Owner::User) => {
+                tracing::warn!(
+                    "keeping {}: adopted, and never deployed from the repo",
+                    d.dst.display()
+                );
+                continue;
+            }
+            Some(Owner::Repo) => {
+                tracing::warn!(
+                    "keeping {}: it is a repo's own file, reached through a link",
+                    d.dst.display()
+                );
+                continue;
+            }
+            _ => {}
         }
         match d.status {
             DriftStatus::Clean => {
@@ -490,8 +518,16 @@ pub fn relink(opts: &DeployOpts) -> Result<(UnlinkReport, LinkReport), DeployErr
         )
         .cloned()
         .collect();
+    // Planned to be written over itself: a linked directory makes it the source.
+    let sources: HashSet<PathBuf> = prepared
+        .raw_plan
+        .actions
+        .iter()
+        .filter(|a| same_file(a.src(), a.dst()))
+        .map(|a| a.dst().to_path_buf())
+        .collect();
     let u = unlink_entries(&mut prepared.manifest, opts, |dst| {
-        rewritten.contains(dst) || (remove_all && !left.contains(dst))
+        !sources.contains(dst) && (rewritten.contains(dst) || (remove_all && !left.contains(dst)))
     })?;
     if !opts.dry_run {
         prepared.manifest.save(&opts.manifest_path)?;
@@ -530,9 +566,10 @@ fn narrow_conflicts(
                     continue;
                 }
                 let ours = !not_ours.contains(dst)
-                    && manifest.entries.get(dst).is_some_and(|entry| {
-                        !entry.is_never_deployed() && hash_matches_recorded(dst, &entry.hash_dst)
-                    });
+                    && manifest
+                        .entries
+                        .get(dst)
+                        .is_some_and(|entry| hash_matches_recorded(dst, &entry.hash_dst));
                 // A destination that already holds the source's bytes loses
                 // nothing by being written, and writing it records it, so a
                 // later source change deploys instead of conflicting forever.
@@ -571,6 +608,126 @@ fn narrow_conflicts(
     )
 }
 
+/// Whose a recorded file is, as far as its record and the disk can tell.
+///
+/// | Owner       | A deploy writes over it | Pruned | `unlink` removes it |
+/// | ----------- | ----------------------- | ------ | ------------------- |
+/// | `Krypt`     | yes                     | yes    | yes                 |
+/// | `User`      | no                      | no     | no                  |
+/// | `Repo`      | if this repo deployed it| no     | no                  |
+/// | `Elsewhere` | yes                     | no     | yes                 |
+/// | `Orphan`    | no                      | no     | yes                 |
+///
+/// "Yes" still needs the content the record says krypt wrote, and with the
+/// recorded repo gone the first column is "no" throughout ([`may_write`]). A
+/// deploy also writes over any file that already has the content. `force`
+/// overrides the first column only: it prunes and unlinks nothing the table
+/// keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Owner {
+    /// krypt's, and no repo holds this very file.
+    Krypt,
+    /// The user's: `adopt` recorded it and krypt never wrote it.
+    User,
+    /// A repo's: the file is its own source, reached through a link.
+    Repo,
+    /// Deployed from another checkout, which still has the source.
+    Elsewhere,
+    /// Deployed from another checkout that has lost the source: maybe the only
+    /// copy.
+    Orphan,
+}
+
+/// The [`Owner`] of `entry`'s file, for a command working from the repo at
+/// `root`.
+fn owner(manifest: &Manifest, entry: &ManifestEntry, root: &Path) -> Owner {
+    let recorded = &manifest.repo_path;
+    if is_users_own(entry) {
+        Owner::User
+    } else if is_repo_file(manifest, entry, &[recorded, root]) {
+        Owner::Repo
+    } else if entry.src.is_relative() {
+        // Deployed from the recorded repo, which may be another, and have
+        // lost it.
+        if recorded.is_absolute()
+            && !same_dir(recorded, root)
+            && !recorded.join(&entry.src).is_file()
+        {
+            Owner::Orphan
+        } else {
+            Owner::Krypt
+        }
+    } else if entry.src.starts_with(root) {
+        Owner::Krypt
+    } else if entry.src.is_file() {
+        Owner::Elsewhere
+    } else {
+        Owner::Orphan
+    }
+}
+
+/// Whether a deploy from `root` may write over `entry`'s file while it holds
+/// what the record says krypt wrote.
+fn may_write(manifest: &Manifest, entry: &ManifestEntry, root: &Path) -> bool {
+    let recorded = &manifest.repo_path;
+    // A repo that is gone vouches for nothing.
+    if recorded.is_absolute() && !recorded.is_dir() {
+        return false;
+    }
+    match owner(manifest, entry, root) {
+        Owner::Krypt | Owner::Elsewhere => true,
+        // This repo deployed what is there: an edit changes the hash, and a
+        // deploy from the checkout the link leads into records an absolute
+        // source.
+        Owner::Repo => {
+            same_dir(recorded, root) && (entry.src.is_relative() || entry.src.starts_with(root))
+        }
+        Owner::User | Owner::Orphan => false,
+    }
+}
+
+/// Whether `entry`'s file is a repo's own copy of its source, reached through a
+/// link: removing or writing over it changes that repo. The repos are `repos`,
+/// and whatever else a link leads into that holds a config krypt did not deploy
+/// there.
+fn is_repo_file(manifest: &Manifest, entry: &ManifestEntry, repos: &[&Path]) -> bool {
+    let ManifestEntry { dst, src, .. } = entry;
+    if repos.iter().any(|repo| same_file(dst, &repo.join(src))) {
+        return true;
+    }
+    let Ok(real) = fs::canonicalize(dst) else {
+        return false;
+    };
+    let is_at = |path: &Path, at: &Path| fs::canonicalize(path).is_ok_and(|p| p == at);
+    let resolved = src
+        .is_absolute()
+        .then(|| fs::canonicalize(src).ok())
+        .flatten();
+    real.ancestors().skip(1).any(|repo| {
+        let config = repo.join(CONFIG_FILE);
+        // An absolute source ends in the file's path within its repo, which
+        // another checkout shares. Once the source's checkout is gone, that is
+        // all there is to go by; a match by chance only keeps more.
+        let is_source = || {
+            is_at(&repo.join(src), &real)
+                || real.strip_prefix(repo).is_ok_and(|rest| {
+                    src.ends_with(rest) || resolved.as_ref().is_some_and(|s| s.ends_with(rest))
+                })
+        };
+        config.is_file()
+            && is_source()
+            // A directory `dst` names itself is not one a link leads into, as
+            // the home directory is not when a repo deploys its config there.
+            && !dst
+                .ancestors()
+                .skip(1)
+                .any(|dir| !dir.is_symlink() && is_at(dir, repo))
+            && !manifest.entries.keys().any(|deployed| {
+                deployed.file_name() == config.file_name() && same_file(deployed, &config)
+            })
+    })
+}
+
 /// The manifest entries `plan` no longer produces.
 fn stale<'a>(plan: &Plan, manifest: &'a Manifest) -> impl Iterator<Item = &'a ManifestEntry> {
     let planned: HashSet<PathBuf> = plan.actions.iter().map(|a| a.dst().to_path_buf()).collect();
@@ -585,15 +742,13 @@ fn is_users_own(entry: &ManifestEntry) -> bool {
     entry.is_never_deployed() && entry.dst.exists()
 }
 
-/// The [`stale`] entries that may be deleted or forgotten. An absolute source
-/// outside `root` was deployed from another repo, and is left to it.
+/// The [`stale`] entries that may be deleted or forgotten: krypt's own.
 fn prunable<'a>(
     plan: &Plan,
     manifest: &'a Manifest,
     root: &'a Path,
 ) -> impl Iterator<Item = &'a ManifestEntry> {
-    stale(plan, manifest)
-        .filter(move |e| !is_users_own(e) && (!e.src.is_absolute() || e.src.starts_with(root)))
+    stale(plan, manifest).filter(move |e| owner(manifest, e, root) == Owner::Krypt)
 }
 
 /// Move each record whose file `plan` now names another way to the planned
@@ -664,7 +819,7 @@ fn recorded_elsewhere(
     }
     let there = recorded.display();
     if !recorded.is_dir() {
-        if anything_stale {
+        if host && stale(plan, manifest).next().is_some() {
             tracing::warn!(
                 "the repo the files were deployed from, {there}, is gone: what {here} does not \
                  produce stays on disk, and krypt stops tracking it"
@@ -1811,6 +1966,427 @@ dst = "${{HOME}}/a"
         assert_eq!(fs::read(&mine).unwrap(), b"theirs");
         let m = Manifest::load(&manifest_path).unwrap().unwrap();
         assert_ne!(m.entries[&mine].deployed_at, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_into_the_repo_loses_nothing() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let manifest_path = tmp.path().join("manifest.json");
+        fs::create_dir_all(repo.join("nvim")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(repo.join("nvim"), home.join("nvim")).unwrap();
+        let source = repo.join("nvim/init");
+        fs::write(&source, "init").unwrap();
+        let paths = format!("[paths]\nHOME = \"{}\"\n", toml_path(&home));
+        let declared =
+            format!("{paths}[[link]]\nsrc = \"nvim/init\"\ndst = \"${{HOME}}/nvim/init\"\n");
+        let cfg_path = repo.join(".krypt.toml");
+        fs::write(&cfg_path, &declared).unwrap();
+        let dopts = DeployOpts {
+            force: true,
+            ..host_opts(cfg_path.clone(), manifest_path.clone())
+        };
+        link(&dopts).unwrap();
+
+        relink(&dopts).unwrap();
+        assert!(source.exists(), "relink");
+        unlink(&dopts).unwrap();
+        assert!(source.exists(), "unlink");
+
+        // Recorded under a source the config has since renamed.
+        let mut m = Manifest::load(&manifest_path).unwrap().unwrap();
+        let dst = home.join("nvim/init");
+        m.entries.get_mut(&dst).unwrap().src = PathBuf::from("vim/init");
+        m.save(&manifest_path).unwrap();
+        relink(&dopts).unwrap();
+        assert!(source.exists(), "relink over a renamed source");
+
+        fs::write(&cfg_path, &paths).unwrap();
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 0);
+        assert!(source.exists(), "prune");
+    }
+
+    /// A checkout deployed into `home`, where `nvim` links back into it:
+    /// `(home, its config, its source)`.
+    #[cfg(unix)]
+    fn linked_checkout(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = tmp.join("home");
+        let checkout = tmp.join("checkout");
+        fs::create_dir_all(checkout.join("nvim")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(checkout.join("nvim"), home.join("nvim")).unwrap();
+        let cfg = repo_linking(&checkout, &home, &["nvim/init"]);
+        link(&host_opts(cfg.clone(), tmp.join("manifest.json"))).unwrap();
+        (home, cfg, checkout.join("nvim/init"))
+    }
+
+    /// A repo declaring the checkout's `nvim/init` with other content.
+    #[cfg(unix)]
+    fn configured_over_checkout(tmp: &Path, home: &Path) -> (PathBuf, DeployOpts) {
+        let repo = tmp.join("configured");
+        fs::create_dir_all(repo.join("nvim")).unwrap();
+        let cfg = repo_linking(&repo, home, &["nvim/init"]);
+        fs::write(repo.join("nvim/init"), "theirs").unwrap();
+        let dopts = host_opts(cfg, tmp.join("manifest.json"));
+        (repo, dopts)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_repo_never_overwrites_a_checkouts_linked_file() {
+        let tmp = tempdir().unwrap();
+        let (home, _, source) = linked_checkout(tmp.path());
+        let (repo, dopts) = configured_over_checkout(tmp.path(), &home);
+        let kept = |run: &str| assert_eq!(fs::read(&source).unwrap(), b"nvim/init", "{run}");
+
+        link(&dopts).unwrap();
+        kept("held link");
+        relink(&dopts).unwrap();
+        kept("held relink");
+        for run in ["takeover", "the run after"] {
+            let r = link_for_update(&dopts, &repo).unwrap();
+            assert_eq!(r.conflicts_skipped, 1, "{run}");
+            kept(run);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_run_in_the_checkout_does_not_hand_its_file_over() {
+        let tmp = tempdir().unwrap();
+        let (home, checkout_cfg, source) = linked_checkout(tmp.path());
+        let (repo, dopts) = configured_over_checkout(tmp.path(), &home);
+        link_for_update(&dopts, &repo).unwrap();
+
+        fs::write(&source, "edited").unwrap();
+        link(&host_opts(checkout_cfg, dopts.manifest_path.clone())).unwrap();
+        let r = link_for_update(&dopts, &repo).unwrap();
+
+        assert_eq!(r.conflicts_skipped, 1);
+        assert_eq!(fs::read(&source).unwrap(), b"edited");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_takeover_never_prunes_a_checkouts_linked_file() {
+        let tmp = tempdir().unwrap();
+        let (home, cfg, source) = linked_checkout(tmp.path());
+        // Only the manifest's record of the checkout still says whose it is.
+        fs::rename(&cfg, cfg.with_file_name("other.toml")).unwrap();
+        let repo = tmp.path().join("configured");
+        let dopts = host_opts(
+            repo_linking(&repo, &home, &["a"]),
+            tmp.path().join("manifest.json"),
+        );
+
+        for _ in 0..2 {
+            assert_eq!(link_for_update(&dopts, &repo).unwrap().pruned_removed, 0);
+        }
+        assert!(source.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlink_and_prune_keep_a_checkouts_linked_file() {
+        let tmp = tempdir().unwrap();
+        let (home, _, source) = linked_checkout(tmp.path());
+        let manifest_path = tmp.path().join("manifest.json");
+        // As 0.8.0 recorded a run from inside the repo.
+        let mut m = Manifest::load(&manifest_path).unwrap().unwrap();
+        m.repo_path = PathBuf::new();
+        m.save(&manifest_path).unwrap();
+        let elsewhere = repo_linking(&tmp.path().join("elsewhere"), &home, &["a"]);
+        unlink(&host_opts(elsewhere, manifest_path)).unwrap();
+        assert!(source.exists(), "unlink");
+
+        // Deployed by this repo, and linked into the checkout afterwards.
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("vim")).unwrap();
+        let cfg = repo_linking(&repo, &home, &["vim/rc"]);
+        let dopts = host_opts(cfg.clone(), tmp.path().join("other-manifest.json"));
+        link(&dopts).unwrap();
+        let checked_out = tmp.path().join("checkout/vim/rc");
+        fs::create_dir_all(checked_out.parent().unwrap()).unwrap();
+        fs::rename(home.join("vim/rc"), &checked_out).unwrap();
+        fs::remove_dir(home.join("vim")).unwrap();
+        std::os::unix::fs::symlink(checked_out.parent().unwrap(), home.join("vim")).unwrap();
+
+        // Unedited, it holds what this repo deployed, and takes its updates.
+        fs::write(repo.join("vim/rc"), "newer").unwrap();
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 0);
+        assert_eq!(fs::read(&checked_out).unwrap(), b"newer", "link");
+
+        repo_linking(&repo, &home, &["a"]);
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 0);
+        assert!(checked_out.exists(), "prune");
+    }
+
+    #[test]
+    fn a_config_deployed_to_home_does_not_make_home_a_repo() {
+        let tmp = tempdir().unwrap();
+        let mut homes = vec![tmp.path().join("home")];
+        fs::create_dir(&homes[0]).unwrap();
+        #[cfg(unix)]
+        {
+            let real = tmp.path().join("real-home");
+            fs::create_dir(&real).unwrap();
+            homes.push(tmp.path().join("linked-home"));
+            std::os::unix::fs::symlink(real, &homes[1]).unwrap();
+        }
+
+        for (n, home) in homes.iter().enumerate() {
+            let repo = tmp.path().join(format!("repo{n}"));
+            fs::create_dir(&repo).unwrap();
+            fs::write(repo.join(".zshrc"), "z").unwrap();
+            fs::write(repo.join("keep"), "k").unwrap();
+            let cfg_path = repo.join(".krypt.toml");
+            let cfg = format!(
+                "[paths]\nHOME = \"{}\"\n\n[[link]]\nsrc_glob = \"**/*\"\ndst = \"${{HOME}}/\"\n",
+                toml_path(home)
+            );
+            fs::write(&cfg_path, cfg).unwrap();
+            let dopts = host_opts(cfg_path, tmp.path().join(format!("manifest{n}.json")));
+            link(&dopts).unwrap();
+
+            fs::remove_file(repo.join(".zshrc")).unwrap();
+            assert_eq!(link(&dopts).unwrap().pruned_removed, 1, "{home:?}");
+            assert!(!home.join(".zshrc").exists(), "{home:?}");
+            assert_eq!(relink(&dopts).unwrap().0.removed, 2, "{home:?}");
+            assert_eq!(unlink(&dopts).unwrap().removed, 2, "{home:?}");
+            assert!(!home.join("keep").exists(), "{home:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_whose_checkout_lost_the_source_is_not_written_over() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let dopts = host_opts(repo_linking(&first, &home, &["a"]), manifest_path.clone());
+        link(&dopts).unwrap();
+        // Held, and records the file as the second checkout's.
+        link(&host_opts(
+            repo_linking(&second, &home, &["a"]),
+            manifest_path,
+        ))
+        .unwrap();
+
+        fs::remove_file(second.join("a")).unwrap();
+        fs::write(first.join("a"), "new").unwrap();
+
+        let (u, r) = relink(&dopts).unwrap();
+        assert_eq!((u.removed, r.conflicts_skipped), (0, 1), "relink");
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_clone_that_lags_behind_still_takes_updates() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let clone = tmp.path().join("clone");
+        fs::create_dir_all(&repo).unwrap();
+        let cfg_path = repo.join(".krypt.toml");
+        fs::write(
+            &cfg_path,
+            format!(
+                "[paths]\nHOME = \"{}\"\n\n\
+                 [[link]]\nsrc = \"rc\"\ndst = \"${{HOME}}/nvim/rc\"\n",
+                toml_path(&home)
+            ),
+        )
+        .unwrap();
+        fs::write(repo.join("rc"), "old").unwrap();
+        let dopts = host_opts(cfg_path, tmp.path().join("manifest.json"));
+        link(&dopts).unwrap();
+
+        // The deployed directory becomes a link to another clone of the repo.
+        fs::create_dir(&clone).unwrap();
+        fs::write(clone.join(".krypt.toml"), "").unwrap();
+        fs::rename(home.join("nvim/rc"), clone.join("rc")).unwrap();
+        fs::remove_dir(home.join("nvim")).unwrap();
+        std::os::unix::fs::symlink(&clone, home.join("nvim")).unwrap();
+
+        fs::write(repo.join("rc"), "new").unwrap();
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 0);
+        assert_eq!(fs::read(clone.join("rc")).unwrap(), b"new");
+
+        // Edited there, it is the clone's.
+        fs::write(clone.join("rc"), "edited").unwrap();
+        fs::write(repo.join("rc"), "newer").unwrap();
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(clone.join("rc")).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn a_live_checkout_that_lost_the_source_keeps_its_files() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let first = tmp.path().join("first");
+        let cfg = repo_linking(&first, &home, &["a", "b"]);
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+        fs::remove_file(first.join("a")).unwrap();
+        fs::remove_file(first.join("b")).unwrap();
+
+        let repo = tmp.path().join("second");
+        let cfg = repo_linking(&repo, &home, &["a"]);
+        fs::write(repo.join("a"), "theirs").unwrap();
+        let dopts = host_opts(cfg, manifest_path);
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
+        for _ in 0..2 {
+            assert_eq!(link_for_update(&dopts, &repo).unwrap().pruned_removed, 0);
+        }
+
+        assert_eq!(fs::read(home.join("a")).unwrap(), b"a");
+        assert!(home.join("b").exists());
+    }
+
+    /// Every combination of what a record and the disk can say.
+    #[cfg(unix)]
+    #[test]
+    fn owner_of_a_recorded_file() {
+        #[derive(Debug, Clone, Copy)]
+        enum Recorded {
+            This,
+            Live,
+            Gone,
+            Unknown,
+        }
+        #[derive(Debug, Clone, Copy)]
+        enum Src {
+            Relative,
+            UnderRoot,
+            Elsewhere,
+        }
+        #[derive(Debug, Clone, Copy)]
+        enum Source {
+            There,
+            Lost,
+            CheckoutGone,
+        }
+        #[derive(Debug, Clone, Copy)]
+        enum Dst {
+            Plain,
+            IntoThis,
+            IntoOther,
+        }
+        use {Dst as D, Recorded as R, Source as S, Src as P};
+
+        // `(owner, may be written over)`, or `None` where the disk cannot be so.
+        let expected = |cell: (R, P, S, D)| match cell {
+            // A gone repo holds nothing.
+            (R::Gone, P::Relative, S::There, _) => None,
+            // Losing the checkout is a case of its own only for another
+            // repo's: the recorded one is `Recorded::Gone`, and root is here.
+            (_, P::Relative | P::UnderRoot, S::CheckoutGone, _) => None,
+            // The file the link leads to is the source itself, so it is there.
+            (R::This | R::Unknown, P::Relative, S::Lost, D::IntoThis) => None,
+            (_, P::UnderRoot, S::Lost, D::IntoThis) => None,
+            // A repo's file: written over only when this repo deployed it.
+            (R::This, P::Relative | P::UnderRoot, _, D::IntoThis | D::IntoOther) => {
+                Some((Owner::Repo, true))
+            }
+            (_, _, _, D::IntoThis | D::IntoOther) => Some((Owner::Repo, false)),
+            (R::Live | R::Gone, P::Relative, S::Lost, D::Plain) => Some((Owner::Orphan, false)),
+            (_, P::Relative, _, D::Plain) => Some((Owner::Krypt, true)),
+            (R::Gone, P::UnderRoot, _, D::Plain) => Some((Owner::Krypt, false)),
+            (_, P::UnderRoot, _, D::Plain) => Some((Owner::Krypt, true)),
+            (R::Gone, P::Elsewhere, S::There, D::Plain) => Some((Owner::Elsewhere, false)),
+            (_, P::Elsewhere, S::There, D::Plain) => Some((Owner::Elsewhere, true)),
+            (_, P::Elsewhere, S::Lost | S::CheckoutGone, D::Plain) => Some((Owner::Orphan, false)),
+        };
+        let mut cells = Vec::new();
+        for recorded in [R::This, R::Live, R::Gone, R::Unknown] {
+            for src in [P::Relative, P::UnderRoot, P::Elsewhere] {
+                for source in [S::There, S::Lost, S::CheckoutGone] {
+                    for dst in [D::Plain, D::IntoThis, D::IntoOther] {
+                        cells.push((recorded, src, source, dst));
+                    }
+                }
+            }
+        }
+
+        for cell in cells {
+            let Some(expected) = expected(cell) else {
+                continue;
+            };
+            let (recorded, src, source, dst) = cell;
+            let tmp = tempdir().unwrap();
+            let at = |rel: &str| tmp.path().join(rel);
+            for repo in ["root", "live", "checkout", "away"] {
+                fs::create_dir_all(at(repo)).unwrap();
+                fs::write(at(repo).join(".krypt.toml"), "").unwrap();
+                fs::write(at(repo).join("f"), repo).unwrap();
+            }
+            let home = at("home");
+            fs::create_dir(&home).unwrap();
+            let dst = match dst {
+                D::Plain => {
+                    fs::write(home.join("f"), "f").unwrap();
+                    home.join("f")
+                }
+                D::IntoThis | D::IntoOther => {
+                    let repo = if matches!(dst, D::IntoThis) {
+                        "root"
+                    } else {
+                        "checkout"
+                    };
+                    std::os::unix::fs::symlink(at(repo), home.join("link")).unwrap();
+                    home.join("link/f")
+                }
+            };
+            match source {
+                S::There => {}
+                S::Lost => {
+                    let repo = match (src, recorded) {
+                        (P::Relative, R::Live) => Some("live"),
+                        (P::Relative, R::Gone) => None,
+                        (P::Relative, R::This | R::Unknown) | (P::UnderRoot, _) => Some("root"),
+                        (P::Elsewhere, _) => Some("away"),
+                    };
+                    if let Some(repo) = repo {
+                        fs::remove_file(at(repo).join("f")).unwrap();
+                    }
+                }
+                S::CheckoutGone => fs::remove_dir_all(at("away")).unwrap(),
+            }
+            let root = at("root");
+            let manifest = Manifest::new(match recorded {
+                R::This => root.clone(),
+                R::Live => at("live"),
+                R::Gone => at("gone"),
+                R::Unknown => PathBuf::new(),
+            });
+            let mut entry = ManifestEntry {
+                src: match src {
+                    P::Relative => PathBuf::from("f"),
+                    P::UnderRoot => root.join("f"),
+                    P::Elsewhere => at("away/f"),
+                },
+                dst,
+                kind: EntryKind::Link,
+                hash_src: String::new(),
+                hash_dst: String::new(),
+                deployed_at: 1,
+            };
+
+            let found = (
+                owner(&manifest, &entry, &root),
+                may_write(&manifest, &entry, &root),
+            );
+            assert_eq!(found, expected, "{cell:?}");
+            // Adopted and never deployed, it is the user's whatever else holds.
+            entry.deployed_at = 0;
+            assert_eq!(owner(&manifest, &entry, &root), Owner::User, "{cell:?}");
+        }
     }
 
     #[test]

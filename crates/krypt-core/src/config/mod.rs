@@ -19,6 +19,9 @@
 mod parse;
 mod schema;
 
+/// The config file's name, in the repo root.
+pub(crate) const CONFIG_FILE: &str = ".krypt.toml";
+
 pub use parse::{ConfigError, parse_file, parse_str, resolve_step_vars};
 pub use schema::{
     Command, Config, DepsGroup, Hook, Link, Meta, Platforms, PromptField, PromptSection, Step,
