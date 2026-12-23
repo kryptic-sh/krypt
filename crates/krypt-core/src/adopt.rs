@@ -17,7 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
-use crate::copy::EntryKind;
+use crate::copy::{EntryKind, same_file};
+use crate::deploy::deployed_from;
 use crate::manifest::{
     DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, hash_file,
 };
@@ -255,6 +256,18 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
             }
             DriftStatus::Drifted => {
                 let repo_src = opts.repo_path.join(&record.src);
+                // From another repo than the recorded one, this would record
+                // the edit as deployed, and the recorded repo's next deploy
+                // would write over it.
+                if same_file(&repo_src, &record.dst) && !deployed_from(&manifest, &opts.repo_path) {
+                    eprintln!(
+                        "warning: {:?} is the file its edit would be copied to, and {:?} is not \
+                         the repo it was deployed from: nothing adopted. Pass --repo-path with \
+                         that repo",
+                        record.dst, opts.repo_path
+                    );
+                    continue;
+                }
                 let in_repo = match hash_file(&repo_src) {
                     Ok(hash) => Some(hash),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,

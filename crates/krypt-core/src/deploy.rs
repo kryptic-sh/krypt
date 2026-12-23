@@ -355,14 +355,21 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
                 } else {
                     src_rel
                 };
-                manifest.record(ManifestEntry {
+                let entry = ManifestEntry {
                     src,
                     dst: w.dst.clone(),
                     kind: w.kind,
                     hash_src: hash_src.clone(),
                     hash_dst: hash_dst.clone(),
                     deployed_at: now_unix(),
-                });
+                };
+                // The manifest stays another repo's. An absolute source for a
+                // repo's own file, this run's source often, would only ever
+                // stop the recorded repo's deploys from writing it.
+                if absolute_src && owner(&manifest, &entry, Some(&recorded_root)) == Owner::Repo {
+                    continue;
+                }
+                manifest.record(entry);
             }
         }
         manifest.save(&opts.manifest_path)?;
@@ -777,11 +784,18 @@ fn follow_renames(plan: &Plan, manifest: &mut Manifest) {
 /// `root` as the manifest records it: absolute, since a command run inside the
 /// repo finds its config by a relative path, where `root` is empty.
 pub(crate) fn absolute_root(root: &Path) -> io::Result<PathBuf> {
-    std::path::absolute(if root.as_os_str().is_empty() {
+    let root = std::path::absolute(if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
-    })
+    })?;
+    // A `..` that is kept names another directory once a link before it
+    // changes, or the directory it leaves is gone.
+    if root.components().any(|c| c == Component::ParentDir) {
+        fs::canonicalize(root)
+    } else {
+        Ok(root)
+    }
 }
 
 /// The repo the manifest says deployed its files, `None` when it does not say:
@@ -793,7 +807,7 @@ fn recorded_repo(manifest: &Manifest) -> Option<&Path> {
 }
 
 /// Whether the manifest records the repo at `root`.
-fn deployed_from(manifest: &Manifest, root: &Path) -> bool {
+pub(crate) fn deployed_from(manifest: &Manifest, root: &Path) -> bool {
     recorded_repo(manifest).is_some_and(|repo| same_dir(repo, root))
 }
 
@@ -2435,6 +2449,90 @@ dst = "${{HOME}}/a"
             }
             assert!(!deployed_from(&manifest, here), "{recorded:?}");
         }
+    }
+
+    /// The repo deploys its own config to the home directory, and krypt is run
+    /// from there: home is then a repo whose sources are the deployed files.
+    #[test]
+    fn runs_from_a_deployed_config_hand_nothing_over() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let manifest_path = tmp.path().join("manifest.json");
+        let cfg = repo_linking(&repo, &home, &[".krypt.toml", ".bashrc"]);
+        let dopts = host_opts(cfg, manifest_path.clone());
+        link(&dopts).unwrap();
+
+        let from_home = host_opts(home.join(".krypt.toml"), manifest_path.clone());
+        link(&from_home).unwrap();
+        relink(&from_home).unwrap();
+        fs::write(repo.join(".bashrc"), "newer").unwrap();
+        assert_eq!(link_for_update(&dopts, &repo).unwrap().conflicts_skipped, 0);
+        assert_eq!(fs::read(home.join(".bashrc")).unwrap(), b"newer");
+
+        let adopted = |repo_path: &Path| {
+            let report = crate::adopt::adopt_edits(&crate::adopt::AdoptEditsOpts {
+                manifest_path: manifest_path.clone(),
+                repo_path: repo_path.to_path_buf(),
+                only: Vec::new(),
+                dry_run: false,
+            });
+            report.unwrap().adopted.len()
+        };
+        fs::write(home.join(".bashrc"), "edited").unwrap();
+        // Run from home, `adopt` would copy the edit onto itself.
+        assert_eq!(adopted(&home), 0);
+        assert_eq!(link_for_update(&dopts, &repo).unwrap().conflicts_skipped, 1);
+        assert_eq!(fs::read(home.join(".bashrc")).unwrap(), b"edited");
+        assert_eq!(adopted(&repo), 1);
+        assert_eq!(fs::read(repo.join(".bashrc")).unwrap(), b"edited");
+
+        repo_linking(&repo, &home, &[".krypt.toml"]);
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 1);
+    }
+
+    /// A held run in the clone a linked directory leads into, or in any other,
+    /// leaves the record with the repo that deployed the file.
+    #[cfg(unix)]
+    #[test]
+    fn held_runs_leave_a_linked_file_with_its_repo() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let manifest_path = tmp.path().join("manifest.json");
+        let [repo, clone, other] = ["repo", "clone", "other"].map(|name| {
+            let dir = tmp.path().join(name);
+            fs::create_dir_all(dir.join("nvim")).unwrap();
+            let cfg = repo_linking(&dir, &home, &["nvim/init"]);
+            (dir, host_opts(cfg, manifest_path.clone()))
+        });
+        link(&repo.1).unwrap();
+        fs::remove_file(home.join("nvim/init")).unwrap();
+        fs::remove_dir(home.join("nvim")).unwrap();
+        std::os::unix::fs::symlink(clone.0.join("nvim"), home.join("nvim")).unwrap();
+
+        link(&clone.1).unwrap();
+        link(&other.1).unwrap();
+        fs::write(repo.0.join("nvim/init"), "newer").unwrap();
+        let r = link_for_update(&repo.1, &repo.0).unwrap();
+
+        assert_eq!(r.conflicts_skipped, 0);
+        assert_eq!(fs::read(clone.0.join("nvim/init")).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn a_config_path_with_dot_dot_records_the_repo_itself() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        repo_linking(&repo, &tmp.path().join("home"), &["a"]);
+        fs::create_dir(tmp.path().join("beside")).unwrap();
+        let cfg = tmp.path().join("beside/../repo/.krypt.toml");
+        let manifest_path = tmp.path().join("manifest.json");
+
+        link(&host_opts(cfg, manifest_path.clone())).unwrap();
+
+        let recorded = Manifest::load(&manifest_path).unwrap().unwrap().repo_path;
+        assert!(!recorded.components().any(|c| c == Component::ParentDir));
+        assert!(same_dir(&recorded, &repo));
     }
 
     #[test]
