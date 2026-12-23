@@ -138,8 +138,19 @@ pub struct ManifestEntry {
     /// drift detection to spot post-deploy edits.
     pub hash_dst: String,
 
-    /// Unix timestamp (seconds) when this entry was last (re)deployed.
+    /// Unix timestamp (seconds) when this entry was last (re)deployed; `0`
+    /// for one never deployed, see [`ManifestEntry::is_never_deployed`].
     pub deployed_at: u64,
+}
+
+impl ManifestEntry {
+    /// Whether `adopt` recorded this file and no deploy has written it since.
+    /// The file at `dst` is then still the user's own: neither pruning nor
+    /// `unlink` deletes it, and a deploy without `force` writes over it only
+    /// when it already holds the source's content.
+    pub fn is_never_deployed(&self) -> bool {
+        self.deployed_at == 0
+    }
 }
 
 impl Manifest {

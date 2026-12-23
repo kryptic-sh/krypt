@@ -126,7 +126,8 @@ dst = "${HOME}/.gitconfig"
 Run `krypt link` to deploy (copy). `krypt link --dry-run` to plan.
 `krypt unlink` deletes every destination the manifest records, keeping drifted
 ones unless you pass `--force`, and always keeping edited `[[template]]`
-destinations (see below).
+destinations (see below) and any file `krypt adopt` imported that no `link` has
+written since.
 
 A destination that already exists and does **not** match the manifest is
 reported as a conflict and skipped — `krypt link` will not clobber a file it

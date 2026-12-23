@@ -52,6 +52,16 @@ patch bumps.
 - **Renaming a destination only in case no longer deletes it** (macOS and
   Windows). `link` wrote the new name, then pruned the old one, which is the
   same file.
+- **A file `krypt adopt` imported is no longer deleted or overwritten before it
+  is deployed.** The next `link` or `update` pruned it from your home directory
+  when no `[[link]]` produced it yet (or, under a `src_glob`, it was not yet
+  tracked by git), leaving only the untracked copy in the repo. `link`, `relink`
+  and `unlink` now keep it until a deploy writes it, `--force` or not, and no
+  deploy without `--force` writes over it while it differs from its source.
+  Files adopted with 0.8.0 or earlier are not marked: add their `[[link]]`, and
+  `git add` what a `src_glob` covers, before you next run `link` or `update`.
+  krypt 0.8.0 ignores the mark, so downgrading brings the old behaviour back.
+  Library users can read the mark with `ManifestEntry::is_never_deployed`.
 
 ## [0.8.0] - 2026-12-23
 

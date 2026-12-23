@@ -46,6 +46,10 @@
 //! plan, sources) is loaded and checked before `unlink` removes anything.
 //! It removes only what `link` will write again and, when the prune runs, what
 //! that would prune.
+//!
+//! A file `adopt` imported that no deploy has written since
+//! ([`ManifestEntry::is_never_deployed`]) is never removed by any of the three,
+//! and is overwritten only with `force` or with the content it already has.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -289,8 +293,15 @@ fn deploy(opts: &DeployOpts, prepared: Prepared) -> Result<LinkReport, DeployErr
 
     let mut conflicts_skipped = 0usize;
     for a in &narrowed.actions {
-        if matches!(a, Action::Conflict { .. }) {
+        if let Action::Conflict { dst, .. } = a {
             conflicts_skipped += 1;
+            if manifest.entries.get(dst).is_some_and(is_users_own) {
+                tracing::warn!(
+                    "keeping {}: adopted, never deployed, and not the same as its source. Run \
+                     `krypt link --force` to overwrite it with the repo's version",
+                    dst.display()
+                );
+            }
         }
     }
 
@@ -381,6 +392,14 @@ fn unlink_entries(
 
     for d in drift {
         if !only(&d.dst) {
+            continue;
+        }
+        let users_own = manifest.entries.get(&d.dst).is_some_and(is_users_own);
+        if users_own {
+            tracing::warn!(
+                "keeping {}: adopted, and never deployed from the repo",
+                d.dst.display()
+            );
             continue;
         }
         match d.status {
@@ -511,10 +530,9 @@ fn narrow_conflicts(
                     continue;
                 }
                 let ours = !not_ours.contains(dst)
-                    && manifest
-                        .entries
-                        .get(dst)
-                        .is_some_and(|entry| hash_matches_recorded(dst, &entry.hash_dst));
+                    && manifest.entries.get(dst).is_some_and(|entry| {
+                        !entry.is_never_deployed() && hash_matches_recorded(dst, &entry.hash_dst)
+                    });
                 // A destination that already holds the source's bytes loses
                 // nothing by being written, and writing it records it, so a
                 // later source change deploys instead of conflicting forever.
@@ -562,6 +580,11 @@ fn stale<'a>(plan: &Plan, manifest: &'a Manifest) -> impl Iterator<Item = &'a Ma
         .filter(move |e| !planned.contains(&e.dst))
 }
 
+/// Whether the file is one `adopt` recorded and krypt never wrote.
+fn is_users_own(entry: &ManifestEntry) -> bool {
+    entry.is_never_deployed() && entry.dst.exists()
+}
+
 /// The [`stale`] entries that may be deleted or forgotten. An absolute source
 /// outside `root` was deployed from another repo, and is left to it.
 fn prunable<'a>(
@@ -569,7 +592,8 @@ fn prunable<'a>(
     manifest: &'a Manifest,
     root: &'a Path,
 ) -> impl Iterator<Item = &'a ManifestEntry> {
-    stale(plan, manifest).filter(move |e| !e.src.is_absolute() || e.src.starts_with(root))
+    stale(plan, manifest)
+        .filter(move |e| !is_users_own(e) && (!e.src.is_absolute() || e.src.starts_with(root)))
 }
 
 /// Move each record whose file `plan` now names another way to the planned
@@ -1725,6 +1749,68 @@ dst = "${{HOME}}/a"
         let r = link(&dopts).unwrap();
         assert_eq!((r.pruned_removed, r.conflicts_skipped), (0, 0));
         assert_eq!(fs::read(home.join("Conf")).unwrap(), b"Conf");
+    }
+
+    #[test]
+    fn an_adopted_file_stays_the_users_until_it_is_deployed() {
+        use crate::adopt::{AdoptEditsOpts, AdoptOpts, adopt, adopt_edits};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let manifest_path = tmp.path().join("manifest.json");
+        let cfg_path = repo_linking(&repo, &home, &["a"]);
+        let dopts = host_opts(cfg_path.clone(), manifest_path.clone());
+        link(&dopts).unwrap();
+
+        let mine = home.join("b");
+        fs::write(&mine, "mine").unwrap();
+        let env = [("HOME".to_owned(), home.to_string_lossy().into_owned())];
+        adopt(&AdoptOpts {
+            dst: mine.clone(),
+            src_override: None,
+            repo_path: repo.clone(),
+            manifest_path: manifest_path.clone(),
+            force: false,
+            dry_run: false,
+            resolver: Resolver::for_platform(Platform::Linux).with_env(env.into()),
+        })
+        .unwrap();
+        fs::write(&mine, "edited").unwrap();
+        adopt_edits(&AdoptEditsOpts {
+            manifest_path: manifest_path.clone(),
+            repo_path: repo.clone(),
+            only: Vec::new(),
+            dry_run: false,
+        })
+        .unwrap();
+
+        assert_eq!(link(&dopts).unwrap().pruned_removed, 0);
+        relink(&dopts).unwrap();
+        unlink(&dopts).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"edited");
+
+        // Declared, with a source that differs: not krypt's to overwrite.
+        let cfg = fs::read_to_string(&cfg_path).unwrap();
+        fs::write(
+            &cfg_path,
+            format!("{cfg}[[link]]\nsrc = \"b\"\ndst = \"${{HOME}}/b\"\n"),
+        )
+        .unwrap();
+        fs::write(repo.join("b"), "theirs").unwrap();
+        let forced = DeployOpts {
+            force: true,
+            ..dopts.clone()
+        };
+        assert_eq!(link(&dopts).unwrap().conflicts_skipped, 1);
+        unlink(&forced).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"edited");
+
+        // Forced, it is deployed and then krypt's.
+        link(&forced).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"theirs");
+        let m = Manifest::load(&manifest_path).unwrap().unwrap();
+        assert_ne!(m.entries[&mine].deployed_at, 0);
     }
 
     #[test]

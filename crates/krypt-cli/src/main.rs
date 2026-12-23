@@ -135,7 +135,8 @@ enum Command {
     /// Remove every file recorded in the manifest.
     ///
     /// Drifted destinations are kept by default — pass `--force` to
-    /// delete them anyway. Edited `[[template]]` destinations are always kept.
+    /// delete them anyway. Edited `[[template]]` destinations are always kept,
+    /// as is a file `adopt` imported that no `link` has written since.
     Unlink {
         /// Manifest path. Defaults to `${XDG_STATE}/krypt/manifest.json`.
         #[arg(long)]

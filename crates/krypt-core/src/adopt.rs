@@ -130,11 +130,12 @@ pub fn adopt(opts: &AdoptOpts) -> Result<AdoptReport, AdoptError> {
     copy_atomic_simple(&opts.dst, &repo_target)?;
 
     let hash = hash_file(&repo_target).map_err(AdoptError::Io)?;
-    let now = now_unix();
 
-    let mut manifest = Manifest::load(&opts.manifest_path)
-        .map_err(|e| AdoptError::Manifest(Box::new(e)))?
-        .unwrap_or_else(|| Manifest::new(opts.repo_path.clone()));
+    let mut manifest =
+        match Manifest::load(&opts.manifest_path).map_err(|e| AdoptError::Manifest(Box::new(e)))? {
+            Some(manifest) => manifest,
+            None => Manifest::new(crate::deploy::absolute_root(&opts.repo_path)?),
+        };
 
     manifest.record(ManifestEntry {
         src: src_rel.clone(),
@@ -142,7 +143,8 @@ pub fn adopt(opts: &AdoptOpts) -> Result<AdoptReport, AdoptError> {
         kind: EntryKind::Link,
         hash_src: hash.clone(),
         hash_dst: hash,
-        deployed_at: now,
+        // Not a deploy: see `ManifestEntry::is_never_deployed`.
+        deployed_at: 0,
     });
     manifest
         .save(&opts.manifest_path)
@@ -267,13 +269,17 @@ pub fn adopt_edits(opts: &AdoptEditsOpts) -> Result<AdoptEditsReport, AdoptError
                     src: record.src.clone(),
                     dst: record.dst.clone(),
                 });
+                let never_deployed = manifest
+                    .entries
+                    .get(&record.dst)
+                    .is_some_and(ManifestEntry::is_never_deployed);
                 updated.push(ManifestEntry {
                     src: record.src,
                     dst: record.dst,
                     kind: record.kind,
                     hash_src: hash.clone(),
                     hash_dst: hash,
-                    deployed_at: now_unix(),
+                    deployed_at: if never_deployed { 0 } else { now_unix() },
                 });
             }
         }
