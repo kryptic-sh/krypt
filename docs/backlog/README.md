@@ -24,6 +24,7 @@ deletes its file and its line.
 - [krypt cannot always tell which checkout owns a file](checkout-ownership.md)
 - [A deploy that stops halfway can leave stale records or missing files](interrupted-deploy.md)
 - [`link` does not name the conflicts it skips](link-conflicts-unnamed.md)
+- [A link that becomes a template keeps its old record where it was edited](link-to-template-record.md)
 - [Pruning leaves empty destination directories](prune-empty-directories.md)
 - [No Windows test re-deploys a read-only file](windows-read-only-redeploy.md)
 
@@ -34,6 +35,7 @@ deletes its file and its line.
 - [`doctor` misses problems and exits 0 on one](doctor-misses-problems.md)
 - [`file://` clones need `git-upload-pack` on `PATH`](file-clone-upload-pack.md)
 - [Some arguments are refused or silently ignored](ignored-arguments.md)
+- [An ignored hook failure logs no reason](ignored-hook-errors.md)
 - [`[paths]` overrides do not reach step args or predicates](paths-overrides.md)
 - [`setup` drops or duplicates answers and misses current values](setup-answers.md)
 - [A failed `update` checkout leaves the branch moved](update-moves-branch-first.md)
