@@ -11,8 +11,15 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use krypt_core::config::{ConfigError, parse_str, resolve_step_vars};
-use krypt_core::paths::{Platform, Resolver};
+use krypt_core::config::{
+    ConfigError,
+    parse_str,
+    resolve_step_vars,
+};
+use krypt_core::paths::{
+    Platform,
+    Resolver,
+};
 
 // Serialise env-mutating tests so they don't interfere with each other.
 static ENV_LOCK: Mutex<()> = Mutex::new(());

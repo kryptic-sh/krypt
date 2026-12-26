@@ -5,7 +5,12 @@
 //! it as `cargo:<crate>` in any manager's list, so each manager decides per
 //! package whether to use its own package or build the crate.
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// Prefix that routes a `[[deps]]` entry to [`Cargo`].
 pub const PREFIX: &str = "cargo:";

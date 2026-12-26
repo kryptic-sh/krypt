@@ -7,7 +7,10 @@
 //! `command_exists:` and then fail to spawn with "program not found".
 //! [`command`] closes that gap.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{
+    OsStr,
+    OsString,
+};
 use std::path::Path;
 use std::process::Command;
 

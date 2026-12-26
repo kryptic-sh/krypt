@@ -5,12 +5,29 @@ use std::collections::BTreeMap;
 use krypt_pkg::apt::Apt;
 use krypt_pkg::brew::Brew;
 use krypt_pkg::cargo::Cargo;
-use krypt_pkg::deps::{DepGroup, DepsOpts, check_deps, install_deps};
-use krypt_pkg::detect::{detect_all, pick_by_name};
+use krypt_pkg::deps::{
+    DepGroup,
+    DepsOpts,
+    check_deps,
+    install_deps,
+};
+use krypt_pkg::detect::{
+    detect_all,
+    pick_by_name,
+};
 use krypt_pkg::dnf::Dnf;
-use krypt_pkg::manager::{MockResponse, MockRunner, PackageError, PackageManager, root_invocation};
+use krypt_pkg::manager::{
+    MockResponse,
+    MockRunner,
+    PackageError,
+    PackageManager,
+    root_invocation,
+};
 use krypt_pkg::pacman::Pacman;
-use krypt_pkg::scoop::{Scoop, add_buckets};
+use krypt_pkg::scoop::{
+    Scoop,
+    add_buckets,
+};
 use krypt_pkg::winget::Winget;
 
 // ─── pacman ───────────────────────────────────────────────────────────────────

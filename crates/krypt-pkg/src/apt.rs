@@ -1,6 +1,11 @@
 //! `apt` package manager implementation (Debian / Ubuntu).
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// Package manager implementation for Debian-family systems.
 pub struct Apt;

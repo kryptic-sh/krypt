@@ -7,14 +7,30 @@
 //!
 //! Entry point: [`doctor`].
 
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use crate::manifest::{DriftStatus, Manifest, detect_drift};
+use crate::manifest::{
+    DriftStatus,
+    Manifest,
+    detect_drift,
+};
 use crate::paths::Platform;
-use crate::predicate::{DefaultPredicateEnv, eval};
+use crate::predicate::{
+    DefaultPredicateEnv,
+    eval,
+};
 use crate::tool_config::ToolConfig;
 
 // ─── CheckStatus ────────────────────────────────────────────────────────────

@@ -36,13 +36,32 @@
 //! existing manifest on disk.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fs::{
+    self,
+    File,
+};
+use std::io::{
+    self,
+    BufReader,
+    Read,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 use thiserror::Error;
 
 use crate::copy::EntryKind;
@@ -330,10 +349,19 @@ fn now_unix() -> u64 {
 /// Serialize the entries map as a JSON list (one object per entry) for
 /// readable on-disk format. On the way in, list → map keyed by `dst`.
 mod entries_as_list {
-    use super::{ManifestEntry, PathBuf};
+    use super::{
+        ManifestEntry,
+        PathBuf,
+    };
     use serde::Deserialize;
-    use serde::de::{Deserializer, Error};
-    use serde::ser::{SerializeSeq, Serializer};
+    use serde::de::{
+        Deserializer,
+        Error,
+    };
+    use serde::ser::{
+        SerializeSeq,
+        Serializer,
+    };
     use std::collections::BTreeMap;
 
     pub fn serialize<S>(map: &BTreeMap<PathBuf, ManifestEntry>, ser: S) -> Result<S::Ok, S::Error>

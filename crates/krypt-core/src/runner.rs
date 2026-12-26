@@ -41,13 +41,20 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{
+    BTreeMap,
+    VecDeque,
+};
 use std::io;
 use std::process::Stdio;
 
 use thiserror::Error;
 
-use crate::config::{Command as KryptCommand, Hook, Step};
+use crate::config::{
+    Command as KryptCommand,
+    Hook,
+    Step,
+};
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
@@ -1233,7 +1240,10 @@ mod tests {
     #[test]
     fn default_predicate_evaluator_gates_step_via_mock() {
         use crate::paths::Platform;
-        use crate::predicate::{MockPredicateEnv, default_predicate_evaluator};
+        use crate::predicate::{
+            MockPredicateEnv,
+            default_predicate_evaluator,
+        };
 
         // Build a mock env: linux, has "sh", does NOT have "rofi"
         let mut mock = MockPredicateEnv::new(Platform::Linux);

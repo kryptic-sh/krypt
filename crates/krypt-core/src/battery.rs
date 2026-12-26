@@ -22,7 +22,10 @@
 //! ```
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
 // ─── Error ───────────────────────────────────────────────────────────────────

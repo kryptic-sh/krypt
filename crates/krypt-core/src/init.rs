@@ -18,12 +18,19 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
-use crate::tool_config::{RepoConfig, ToolConfig, ToolConfigError};
+use crate::tool_config::{
+    RepoConfig,
+    ToolConfig,
+    ToolConfigError,
+};
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 

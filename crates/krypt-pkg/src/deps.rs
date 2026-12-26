@@ -8,10 +8,23 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use crate::cargo::{self, Cargo};
-use crate::detect::{detect_all, pick_by_name};
-use crate::manager::{PackageError, PackageManager, Runner};
-use crate::scoop::{self, Scoop};
+use crate::cargo::{
+    self,
+    Cargo,
+};
+use crate::detect::{
+    detect_all,
+    pick_by_name,
+};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    Runner,
+};
+use crate::scoop::{
+    self,
+    Scoop,
+};
 
 // ─── DepGroup ─────────────────────────────────────────────────────────────────
 

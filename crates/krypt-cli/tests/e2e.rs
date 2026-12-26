@@ -4,7 +4,10 @@
 //! that the host's real `~/.config/krypt/...` is never touched.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use assert_cmd::Command;
 use assert_fs::TempDir;

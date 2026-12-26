@@ -24,12 +24,25 @@
 //! Runtime `{name}` / `{0}`..`{9}` / `{stdin}` placeholders are **not**
 //! touched — they are resolved at step-execution time by the runner.
 
-use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::{
+    env,
+    fs,
+    io,
+};
 
 use thiserror::Error;
 
-use super::schema::{Config, Link, Platforms, PromptSection, Step};
+use super::schema::{
+    Config,
+    Link,
+    Platforms,
+    PromptSection,
+    Step,
+};
 use crate::paths::Resolver;
 
 /// Errors that can come out of parsing or validating a `.krypt.toml`.

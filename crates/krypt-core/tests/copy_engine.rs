@@ -11,9 +11,22 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use krypt_core::config::{Config, parse_str};
-use krypt_core::copy::{Action, EntryKind, ExecOpts, PlanError, execute, plan};
-use krypt_core::paths::{Platform, Resolver};
+use krypt_core::config::{
+    Config,
+    parse_str,
+};
+use krypt_core::copy::{
+    Action,
+    EntryKind,
+    ExecOpts,
+    PlanError,
+    execute,
+    plan,
+};
+use krypt_core::paths::{
+    Platform,
+    Resolver,
+};
 use tempfile::TempDir;
 
 /// Build a fresh resolver pinned to Linux with `HOME` set to `home_dir`.
@@ -319,7 +332,10 @@ prompts = ["git"]
 
 #[test]
 fn mtime_is_preserved_within_filesystem_resolution() {
-    use std::time::{Duration, SystemTime};
+    use std::time::{
+        Duration,
+        SystemTime,
+    };
     let repo = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     let src = repo.path().join("ts");

@@ -4,8 +4,19 @@
 use thiserror::Error;
 
 use crate::config::Config;
-use crate::predicate::{DefaultPredicateEnv, default_predicate_evaluator, eval};
-use crate::runner::{Context, Notifier, ProcessExec, Prompter, RunnerError, execute_hook};
+use crate::predicate::{
+    DefaultPredicateEnv,
+    default_predicate_evaluator,
+    eval,
+};
+use crate::runner::{
+    Context,
+    Notifier,
+    ProcessExec,
+    Prompter,
+    RunnerError,
+    execute_hook,
+};
 
 /// The phase `krypt update` runs, after pulling and linking.
 pub const POST_UPDATE: &str = "post-update";
@@ -190,7 +201,11 @@ pub(crate) fn run_with_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::{MockNotifier, MockProcessExec, MockPrompter};
+    use crate::runner::{
+        MockNotifier,
+        MockProcessExec,
+        MockPrompter,
+    };
 
     // ── Hook helper tests (no full git setup needed) ─────────────────────────
 

@@ -11,12 +11,24 @@
 //!   directory.  Useful when the caller has already parsed the root itself.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::{
+    fs,
+    io,
+};
 
 use glob::glob;
 
-use crate::config::{Config, ConfigError, Meta, parse_str, resolve_step_vars};
+use crate::config::{
+    Config,
+    ConfigError,
+    Meta,
+    parse_str,
+    resolve_step_vars,
+};
 use crate::copy::literal_glob_root;
 use crate::paths::Resolver;
 

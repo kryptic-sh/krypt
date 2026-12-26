@@ -42,17 +42,42 @@
 //! for those have tests of their own, and nothing here sees what a prune or an
 //! `unlink` leaves behind.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+    HashMap,
+    HashSet,
+};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use tempfile::{TempDir, tempdir};
+use tempfile::{
+    TempDir,
+    tempdir,
+};
 
-use super::{DeployOpts, build_resolver, link, link_for_update, load_config, relink, unlink};
-use crate::adopt::{AdoptEditsOpts, adopt_edits};
+use super::{
+    DeployOpts,
+    build_resolver,
+    link,
+    link_for_update,
+    load_config,
+    relink,
+    unlink,
+};
+use crate::adopt::{
+    AdoptEditsOpts,
+    adopt_edits,
+};
 use crate::config::CONFIG_FILE;
 use crate::copy::plan;
-use crate::manifest::{Manifest, hash_file};
+use crate::manifest::{
+    Manifest,
+    hash_file,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Root {

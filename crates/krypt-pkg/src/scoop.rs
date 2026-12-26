@@ -15,7 +15,12 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// Package manager implementation for Windows (Scoop).
 pub struct Scoop;
@@ -173,7 +178,10 @@ impl PackageManager for Scoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manager::{MockResponse, MockRunner};
+    use crate::manager::{
+        MockResponse,
+        MockRunner,
+    };
 
     #[test]
     fn buckets_install_git_first_only_when_it_is_missing() {

@@ -20,15 +20,26 @@
 #![allow(clippy::result_large_err)]
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
 use crate::copy::same_file;
-use crate::deploy::{DeployError, DeployOpts, LinkReport, link_for_update};
+use crate::deploy::{
+    DeployError,
+    DeployOpts,
+    LinkReport,
+    link_for_update,
+};
 use crate::runner::RunnerError;
-use crate::tool_config::{ToolConfig, ToolConfigError};
+use crate::tool_config::{
+    ToolConfig,
+    ToolConfigError,
+};
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 
@@ -384,7 +395,13 @@ fn gix_ff_pull(repo_path: &Path) -> Result<bool, UpdateError> {
     // ── 7. Advance the local branch ref ──────────────────────────────────────
     use gix::refs::{
         Target,
-        transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog},
+        transaction::{
+            Change,
+            LogChange,
+            PreviousValue,
+            RefEdit,
+            RefLog,
+        },
     };
 
     repo.edit_reference(RefEdit {

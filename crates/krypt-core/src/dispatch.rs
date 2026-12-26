@@ -29,12 +29,27 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use crate::config::{Command as KryptCommand, Platforms};
-use crate::include::{IncludeError, load_with_includes};
+use crate::config::{
+    Command as KryptCommand,
+    Platforms,
+};
+use crate::include::{
+    IncludeError,
+    load_with_includes,
+};
 use crate::paths::Platform;
-use crate::predicate::{DefaultPredicateEnv, default_predicate_evaluator};
+use crate::predicate::{
+    DefaultPredicateEnv,
+    default_predicate_evaluator,
+};
 use crate::runner::{
-    Context, Notifier, ProcessExec, Prompter, RunReport, RunnerError, execute_command,
+    Context,
+    Notifier,
+    ProcessExec,
+    Prompter,
+    RunReport,
+    RunnerError,
+    execute_command,
 };
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -257,7 +272,10 @@ pub fn run_in_group(
     name: &str,
     opts: &DispatchOpts,
 ) -> Result<DispatchReport, DispatchError> {
-    use crate::notify::{AutoNotifier, NotifyBackend};
+    use crate::notify::{
+        AutoNotifier,
+        NotifyBackend,
+    };
     use crate::runner::RealPrompter;
 
     let notifier = AutoNotifier::with_backend(NotifyBackend::Stderr);
@@ -369,7 +387,10 @@ fn dry_run_plan(
 ) -> Result<DispatchReport, DispatchError> {
     use std::collections::BTreeMap;
 
-    use crate::predicate::{DefaultPredicateEnv, eval};
+    use crate::predicate::{
+        DefaultPredicateEnv,
+        eval,
+    };
     use crate::runner::interpolate;
 
     let env = DefaultPredicateEnv::new();
@@ -448,7 +469,12 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::runner::{MockNotifier, MockProcessExec, MockPrompter, ProcessResult};
+    use crate::runner::{
+        MockNotifier,
+        MockProcessExec,
+        MockPrompter,
+        ProcessResult,
+    };
 
     fn ok_result(stdout: &str) -> Result<ProcessResult, io::Error> {
         Ok(ProcessResult {

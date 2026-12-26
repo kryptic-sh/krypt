@@ -1,6 +1,11 @@
 //! `dnf` package manager implementation (Fedora / RHEL).
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// Package manager implementation for Fedora-family systems.
 pub struct Dnf;

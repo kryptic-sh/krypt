@@ -21,15 +21,33 @@
 //! CLI's only escape hatch today is `--force`.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::path::{Component, Path, PathBuf};
+use std::fs::{
+    self,
+    File,
+};
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use thiserror::Error;
 
-use crate::config::{Config, Link, Platforms, Template};
-use crate::paths::{ResolveError, Resolver};
+use crate::config::{
+    Config,
+    Link,
+    Platforms,
+    Template,
+};
+use crate::paths::{
+    ResolveError,
+    Resolver,
+};
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 

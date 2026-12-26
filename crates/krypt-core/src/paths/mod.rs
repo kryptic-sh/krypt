@@ -31,4 +31,7 @@ mod platform;
 mod resolve;
 
 pub use platform::Platform;
-pub use resolve::{ResolveError, Resolver};
+pub use resolve::{
+    ResolveError,
+    Resolver,
+};

@@ -55,23 +55,54 @@
 //! `Owner` decides: in particular a repo's own source, reached through a linked
 //! directory, is never removed.
 
-use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
+use std::collections::{
+    BTreeMap,
+    HashSet,
+};
+use std::fs::{
+    self,
+    File,
+};
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
 
 use thiserror::Error;
 
-use crate::config::{CONFIG_FILE, Config, ConfigError};
+use crate::config::{
+    CONFIG_FILE,
+    Config,
+    ConfigError,
+};
 use crate::copy::{
-    Action, EntryKind, ExecError, ExecOpts, Plan, PlanError, Report, execute as execute_plan, plan,
+    Action,
+    EntryKind,
+    ExecError,
+    ExecOpts,
+    Plan,
+    PlanError,
+    Report,
+    execute as execute_plan,
+    plan,
     same_file,
 };
 use crate::include::load_noting_unmatched;
 use crate::manifest::{
-    DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, entry_drift, hash_file,
+    DriftStatus,
+    Manifest,
+    ManifestEntry,
+    ManifestError,
+    detect_drift,
+    entry_drift,
+    hash_file,
 };
-use crate::paths::{Platform, Resolver};
+use crate::paths::{
+    Platform,
+    Resolver,
+};
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 
@@ -1093,7 +1124,10 @@ pub fn build_resolver(platform: Option<Platform>, cfg: &Config) -> Resolver {
 }
 
 fn now_unix() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{
+        SystemTime,
+        UNIX_EPOCH,
+    };
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -2000,7 +2034,12 @@ dst = "${{HOME}}/a"
 
     #[test]
     fn an_adopted_file_stays_the_users_until_it_is_deployed() {
-        use crate::adopt::{AdoptEditsOpts, AdoptOpts, adopt, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            AdoptOpts,
+            adopt,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2371,7 +2410,12 @@ dst = "${{HOME}}/a"
             IntoThis,
             IntoOther,
         }
-        use {Dst as D, Recorded as R, Source as S, Src as P};
+        use {
+            Dst as D,
+            Recorded as R,
+            Source as S,
+            Src as P,
+        };
 
         // `(owner, may be written over)`, or `None` where the disk cannot be so.
         let expected = |cell: (R, P, S, D)| match cell {
@@ -2605,7 +2649,10 @@ dst = "${{HOME}}/a"
     /// with the repo that deployed the file.
     #[test]
     fn adopt_after_a_held_run_goes_to_the_recorded_repo() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2637,7 +2684,10 @@ dst = "${{HOME}}/a"
 
     #[test]
     fn adopt_leaves_a_file_from_another_checkout_alone() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2673,7 +2723,10 @@ dst = "${{HOME}}/a"
     /// whose next deploy would write over what may be its last copy.
     #[test]
     fn adopt_from_another_checkout_does_not_count_the_edit_as_deployed() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2702,7 +2755,10 @@ dst = "${{HOME}}/a"
 
     #[test]
     fn a_second_adopt_from_another_checkout_takes_the_next_edit() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2739,7 +2795,10 @@ dst = "${{HOME}}/a"
     /// directory another checkout.
     #[test]
     fn adopt_writes_to_an_absolute_source_beside_a_deployed_config() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -2776,7 +2835,10 @@ dst = "${{HOME}}/a"
     /// and `adopt` would copy that over the source.
     #[test]
     fn a_deploy_that_fails_halfway_records_what_it_wrote() {
-        use crate::adopt::{AdoptEditsOpts, adopt_edits};
+        use crate::adopt::{
+            AdoptEditsOpts,
+            adopt_edits,
+        };
 
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");

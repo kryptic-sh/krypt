@@ -2,11 +2,17 @@
 //! files they install. All three work from the command tree alone: no config,
 //! repo or home directory is read.
 
-use std::io::{self, Write};
+use std::io::{
+    self,
+    Write,
+};
 
 use clap::CommandFactory as _;
 use clap::error::ErrorKind;
-use clap_complete::{Generator as _, Shell};
+use clap_complete::{
+    Generator as _,
+    Shell,
+};
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr as _;
 
@@ -67,7 +73,10 @@ mod tests {
     use std::fs;
 
     use assert_fs::TempDir;
-    use clap::{Parser as _, ValueEnum as _};
+    use clap::{
+        Parser as _,
+        ValueEnum as _,
+    };
 
     use super::*;
 

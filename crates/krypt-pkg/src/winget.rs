@@ -8,7 +8,12 @@
 //! installed `OpenJS.NodeJS.22` as present, and an install query can resolve
 //! to several packages and refuse to pick one.
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// `APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE`: `winget install` found the
 /// package already installed with no newer version to upgrade to.

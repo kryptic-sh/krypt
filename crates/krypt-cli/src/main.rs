@@ -7,28 +7,97 @@ mod docgen;
 
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{
+    Parser,
+    Subcommand,
+    ValueEnum,
+};
 use clap_complete::Shell;
 use color_eyre::Result;
-use krypt_core::adopt::{AdoptEditsOpts, AdoptError, AdoptOpts, adopt, adopt_edits, same_path};
-use krypt_core::battery::{BatteryError, BatteryReader, default_reader};
+use krypt_core::adopt::{
+    AdoptEditsOpts,
+    AdoptError,
+    AdoptOpts,
+    adopt,
+    adopt_edits,
+    same_path,
+};
+use krypt_core::battery::{
+    BatteryError,
+    BatteryReader,
+    default_reader,
+};
 use krypt_core::copy::ExecError;
-use krypt_core::deploy::{DeployError, DeployOpts, LinkReport, UnlinkReport, link, relink, unlink};
-use krypt_core::dispatch::{DispatchError, DispatchOpts, list_in_group, run_in_group};
-use krypt_core::doctor::{DoctorOpts, doctor};
-use krypt_core::init::{InitError, InitOpts, init};
-use krypt_core::manifest::{DriftStatus, Manifest, detect_drift};
-use krypt_core::notify::{AutoNotifier, NotifyBackend, detect};
-use krypt_core::paths::{Platform, Resolver};
+use krypt_core::deploy::{
+    DeployError,
+    DeployOpts,
+    LinkReport,
+    UnlinkReport,
+    link,
+    relink,
+    unlink,
+};
+use krypt_core::dispatch::{
+    DispatchError,
+    DispatchOpts,
+    list_in_group,
+    run_in_group,
+};
+use krypt_core::doctor::{
+    DoctorOpts,
+    doctor,
+};
+use krypt_core::init::{
+    InitError,
+    InitOpts,
+    init,
+};
+use krypt_core::manifest::{
+    DriftStatus,
+    Manifest,
+    detect_drift,
+};
+use krypt_core::notify::{
+    AutoNotifier,
+    NotifyBackend,
+    detect,
+};
+use krypt_core::paths::{
+    Platform,
+    Resolver,
+};
 use krypt_core::runner::Notifier as _;
-use krypt_core::setup::{RealGitConfig, RealPrompter, SetupError, SetupOpts, YesPrompter};
+use krypt_core::setup::{
+    RealGitConfig,
+    RealPrompter,
+    SetupError,
+    SetupOpts,
+    YesPrompter,
+};
 use krypt_core::tool_config::ToolConfig;
-use krypt_core::update::{HookSummary, UpdateError, UpdateOpts, update};
-use krypt_pkg::deps::{DepsError, DepsOpts, check_deps, install_deps};
+use krypt_core::update::{
+    HookSummary,
+    UpdateError,
+    UpdateOpts,
+    update,
+};
+use krypt_pkg::deps::{
+    DepsError,
+    DepsOpts,
+    check_deps,
+    install_deps,
+};
 use krypt_pkg::manager::RealRunner;
 
 #[derive(Copy, Clone, Debug, ValueEnum)]

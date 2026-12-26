@@ -72,7 +72,10 @@ pub mod setup;
 pub mod tool_config;
 pub mod update;
 
-pub use include::{expand_includes, load_with_includes};
+pub use include::{
+    expand_includes,
+    load_with_includes,
+};
 
 /// Crate version, exposed for `krypt --version` aggregation.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

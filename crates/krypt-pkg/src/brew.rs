@@ -1,6 +1,11 @@
 //! `brew` package manager implementation (macOS Homebrew).
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// Package manager implementation for macOS (Homebrew).
 pub struct Brew;

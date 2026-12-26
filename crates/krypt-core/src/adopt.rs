@@ -12,18 +12,40 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use thiserror::Error;
 
 use crate::config::CONFIG_FILE;
-use crate::copy::{EntryKind, same_file};
-use crate::deploy::{absolute_root, deployed_from, is_deployed, recorded_repo};
-use crate::manifest::{
-    DriftStatus, Manifest, ManifestEntry, ManifestError, detect_drift, hash_file,
+use crate::copy::{
+    EntryKind,
+    same_file,
 };
-use crate::paths::{ResolveError, Resolver};
+use crate::deploy::{
+    absolute_root,
+    deployed_from,
+    is_deployed,
+    recorded_repo,
+};
+use crate::manifest::{
+    DriftStatus,
+    Manifest,
+    ManifestEntry,
+    ManifestError,
+    detect_drift,
+    hash_file,
+};
+use crate::paths::{
+    ResolveError,
+    Resolver,
+};
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
 

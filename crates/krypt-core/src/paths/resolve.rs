@@ -1,6 +1,10 @@
 //! `${...}` expansion engine.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{
+    BTreeMap,
+    HashMap,
+    HashSet,
+};
 
 use thiserror::Error;
 

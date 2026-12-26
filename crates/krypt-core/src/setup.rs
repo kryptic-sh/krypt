@@ -29,15 +29,28 @@
 
 #![allow(clippy::result_large_err)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{
+    self,
+    Write as _,
+};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use thiserror::Error;
 
-use crate::config::{Config, PromptField, PromptSection};
+use crate::config::{
+    Config,
+    PromptField,
+    PromptSection,
+};
 use crate::init::unused_sibling;
 use crate::paths::Resolver;
 
@@ -929,7 +942,10 @@ pub fn setup_with_destinations_and_srcs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{PromptField, PromptSection};
+    use crate::config::{
+        PromptField,
+        PromptSection,
+    };
     use tempfile::tempdir;
 
     #[test]

@@ -5,7 +5,12 @@
 //! root, `paru` as the invoking user. The manager name is always `"pacman"` to
 //! match the `DepsGroup.pacman` config field.
 
-use crate::manager::{PackageError, PackageManager, RunOutcome, Runner};
+use crate::manager::{
+    PackageError,
+    PackageManager,
+    RunOutcome,
+    Runner,
+};
 
 /// The AUR RPC `info` endpoint; see <https://aur.archlinux.org/rpc>.
 pub const AUR_INFO_URL: &str = "https://aur.archlinux.org/rpc/v5/info";

@@ -16,12 +16,22 @@
 //! `Ok(true)` (vacuously true). OR (`||`) is not supported yet — tracked as a
 //! follow-up.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use thiserror::Error;
 
-use crate::paths::{Platform, ResolveError, Resolver};
+use crate::paths::{
+    Platform,
+    ResolveError,
+    Resolver,
+};
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
