@@ -72,6 +72,7 @@ NOTHING = [
     "docs/*",
     "*.md",
     ".editorconfig",
+    ".git-blame-ignore-revs",
     # Read by GitHub and Dependabot, not by any job.
     ".github/ISSUE_TEMPLATE/*",
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -220,7 +221,12 @@ class Rules(unittest.TestCase):
 
     def test_docs_only_runs_nothing(self):
         self.assertEqual(
-            self.run_for("docs/backlog.md", "CHANGELOG.md", "pkg/homebrew/krypt.rb.in"),
+            self.run_for(
+                "docs/backlog.md",
+                "CHANGELOG.md",
+                ".git-blame-ignore-revs",
+                "pkg/homebrew/krypt.rb.in",
+            ),
             set(),
         )
 

@@ -40,7 +40,7 @@ cargo build
 cargo run -- version
 
 # Format + lint + test before pushing
-cargo fmt --check
+cargo fmtv --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
 ```
