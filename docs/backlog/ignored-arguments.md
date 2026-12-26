@@ -13,5 +13,5 @@ Found by reading `cmd_external`, `cmd_paths` and `install_deps`:
 - `krypt paths --config` with a missing file is ignored.
 - `krypt deps --group` with an unknown name installs nothing and exits 0.
 
-A `required_platforms` value that matches no platform is silent too;
-[plan 02](../plan/02-refactor.md) proposes making it a load error.
+A `required_platforms` value that matches no platform is silent too; the
+[refactor plan](../plan/refactor.md) proposes making it a load error.

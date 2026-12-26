@@ -12,6 +12,6 @@ request 84 does not build: its CI run of 2026-12-22 has compile errors in
 The upgrade also clears the [`heapless` advisories](../known-behaviour.md): the
 pull request's lockfile has `faster-hex` 2.x and no `heapless`.
 
-[Plan 02](../plan/02-refactor.md) says where it fits among the refactor slices.
-Issue #44 (auto-stash in `update`) waits for gix to gain a stash API; check for
-one while upgrading.
+The [refactor plan](../plan/refactor.md) says where it fits among the refactor
+slices. Issue #44 (auto-stash in `update`) waits for gix to gain a stash API;
+check for one while upgrading.

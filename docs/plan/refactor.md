@@ -1,4 +1,4 @@
-# 02 — Refactor: file sizes, seams, names and Rust idiom
+# Refactor: file sizes, seams, names and Rust idiom
 
 Status: **planned** — owner request 2026-12-23. Nothing is done. No slice starts
 before the owner says so. The rules are in [AGENTS.md](../../AGENTS.md).

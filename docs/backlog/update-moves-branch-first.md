@@ -6,5 +6,6 @@
 tree, so a checkout that fails leaves the branch on the new commit with an old
 or partial tree, which the next run calls dirty. Found by reading the code.
 
-[Plan 02](../plan/02-refactor.md) keeps that order when it cuts the function,
-and reports the checkout's discarded outcome with its other discarded results.
+The [refactor plan](../plan/refactor.md) keeps that order when it cuts the
+function, and reports the checkout's discarded outcome with its other discarded
+results.

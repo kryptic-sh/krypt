@@ -8,7 +8,7 @@ deletes its file and its line.
 
 - [Settle how `setup`'s `env` writer escapes answers](env-writer-escaping.md)
 - [Settle where the publish secrets live](publish-secrets-home.md)
-- [Plan 02: the go-ahead and its decisions](refactor-plan-decisions.md)
+- [Refactor plan: the go-ahead and its decisions](refactor-plan-decisions.md)
 - [Whether `main` requires `CI result`](ci-result-required.md)
 - [Third-party actions float on major tags](release-actions-float.md)
 - [Nothing refreshes the distro image digests](distro-digest-refresh.md)
